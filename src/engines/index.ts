@@ -31,5 +31,3 @@ export const activeEngines: EngineAdapter[] = REGISTRY;
 export function detectEngine(url: URL): EngineAdapter | null {
   return activeEngines.find((engine) => engine.isSearchPage(url)) ?? null;
 }
-
-export { bing, google, baidu };

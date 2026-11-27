@@ -1,4 +1,4 @@
-import { ENGINE_IDS } from '../meta.js';
+import { ENGINE_IDS } from '../engines/ids.js';
 
 /** 引擎标识由 meta.ts 的 ENGINE_IDS 推导，避免两处维护 */
 export type EngineId = (typeof ENGINE_IDS)[number];

@@ -48,6 +48,15 @@ for (const engine of engines) {
     '带上了本引擎的 @include',
     (build.includes ?? []).every((m) => head.includes(m)),
   );
+  /*
+   * 联动登记：每个产物都要能在其它引擎的搜索页上注入，
+   * 否则「切换」菜单永远检测不到同伴（见 core/presence.ts）。
+   * 这些规则以 @include 形式出现，不会让「只带本引擎 @match」那条失效。
+   */
+  const peerIncludes = Object.entries(meta.PEER_INCLUDES)
+    .filter(([id]) => id !== engine)
+    .map(([, rule]) => rule);
+  check('带上了联动登记规则', peerIncludes.every((rule) => head.includes(rule)));
   check('脚本图标对应本引擎', head.includes(`// @icon         ${meta.iconFor(engine)}`));
   const iconFile = build.iconFile ?? 'dotsearch.svg';
   const icon = await readFile(join(root, 'assets', 'icon', iconFile), 'utf8');

@@ -1,21 +1,24 @@
 /**
  * 「附加设置」的配置存储
  *
- * 与结果过滤（filter-store）分开，是因为两者性质不同：
- * 过滤规则是一份**列表**，附加设置是一组**开关**。
- * 混在一个键里会让「加一个开关」变成「迁移一份旧数据」。
+ * ## 与结果过滤（filter-store）的关系
  *
- * ## 存储选择：与 filter-store 保持一致
+ * 两者分开存，是因为性质不同：过滤规则是一份**列表**，
+ * 附加设置是一组**开关**。混在一个键里会让「加一个开关」变成
+ * 「迁移一份旧数据」。
  *
- * 用 GM_getValue / GM_setValue（脚本级、跨源共享），
- * 而不是 localStorage。理由与 filter-store 完全相同：
- * 必应 cn.bing.com 与 www.bing.com 是两个源，
- * 而「隐私增强开没开」是用户级偏好，在 cn 上开了到 www 上必须还在开 ——
- * 否则用户会在不知情的情况下以「未开启」的状态去搜索。
+ * ## 三个产物之间怎么互通
  *
- * localStorage 仍然写一份，但只当**回退与镜像**：
- * 不在脚本管理器里运行时（控制台调试、验证脚本）照常可用；
- * 共享存储被清空时也能恢复。
+ * 脚本级存储按脚本实例隔离（Bing 版读不到 Google 版写的值），
+ * 因此单靠 `GM_getValue` 无法让设置跨脚本。互通改由
+ * `features/config-sync.ts` 在页面加载时经窗口通道完成，
+ * 本模块只需提供「原样导出 / 原样导入」两个口子：
+ *
+ *   - `exportSettings()` / `exportRules()`：把当前配置序列化给对家；
+ *   - `importSettings()` / `importRules()`：把对家的配置写进本脚本存储。
+ *
+ * 两个口子都**不推进时间戳**（见文件末尾「时间戳」一节），
+ * 否则会形成「互相盖」的死循环。
  *
  * ## 未知键的处理
  *
@@ -24,6 +27,16 @@
  */
 
 const STORAGE_KEY = 'search-enhance:settings';
+
+/**
+ * 「这份配置最后一次被用户改动」的时间戳单独存一个键。
+ *
+ * 为什么不塞进 `STORAGE_KEY` 那个对象里：那份 JSON 是测试与
+ * 用户排障时直接读的（`localStorage.getItem('search-enhance:settings')`），
+ * 多一个内部字段会让「设置项」与「元数据」混在一处，
+ * 也容易在规范化时被当成未知键丢掉。单开一个键最省事。
+ */
+const REVISION_KEY = 'search-enhance:settings-rev';
 
 /** 设置项的形状。新增开关时在这里加字段并给默认值 */
 export interface Settings {
@@ -141,7 +154,12 @@ export function setSetting<K extends keyof Settings>(key: K, value: Settings[K])
   const raw = JSON.stringify(next);
   writeShared(raw);
   writeLocal(raw);
+  touchRevision(Date.now());
 }
+
+/* -------------------------------------------------------------------------
+ * 跨脚本互通：原样导出 / 原样导入
+ * ---------------------------------------------------------------------- */
 
 /** 搜索隐私增强是否开启 */
 export function isPrivacyEnabled(): boolean {
@@ -162,4 +180,109 @@ export function isAutoLoadMoreEnabled(): boolean {
 /** 开关「自动加载更多结果」 */
 export function setAutoLoadMoreEnabled(enabled: boolean): void {
   setSetting('autoLoadMore', enabled);
+}
+
+/* -------------------------------------------------------------------------
+ * 时间戳：只由「用户改动」推进
+ * ---------------------------------------------------------------------- */
+
+/**
+ * 读本脚本这份配置的时间戳。
+ *
+ * 从未写过时返回 0 —— 它表示「比任何一次真实写入都旧」，
+ * 正好让新装 / 旧版升级上来的配置在对家面前处于劣势，
+ * 从而被对家那份（若有）覆盖，而不是反过来盖掉别人。
+ *
+ * ⚠️ **共享存储可用时，它就是唯一来源，不再看 localStorage。**
+ * 早先写成「共享存储没读到就退回 localStorage」是错的：
+ * localStorage 按源共享，同一页面上三个产物会读到**同一个**时间戳，
+ * 于是三家时间戳全部相同、裁决退化，而且上一轮的残留值会一直污染
+ * 后续判断（实测表现为「全新的 Google 用默认值盖掉了 Bing 的真实设置」）。
+ * 只有在根本没有共享存储时（控制台调试 / 验证脚本）才用 localStorage。
+ */
+function readRevision(): number {
+  const read = (value: unknown): number => {
+    const n = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
+  if (hasSharedStore()) {
+    try {
+      return read(GM_getValue<unknown>(REVISION_KEY, null));
+    } catch {
+      return 0;
+    }
+  }
+  try {
+    return read(localStorage.getItem(REVISION_KEY));
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 写入时间戳。
+ *
+ * 只由 `setSetting`（用户真的改了开关）调用。
+ * **导入对家配置时绝不能调它** —— 否则每台机器都会把自己那份
+ * 打上新时间戳，三家在每次进页时互相加盖，永远收敛不到一起。
+ */
+function touchRevision(value: number): void {
+  if (hasSharedStore()) {
+    try {
+      GM_setValue(REVISION_KEY, value);
+    } catch {
+      /* 忽略：写不进只影响同步顺位，不影响本机设置 */
+    }
+  }
+  try {
+    localStorage.setItem(REVISION_KEY, String(value));
+  } catch {
+    /* 隐私模式等场景可能不可写 */
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * 跨脚本互通：原样导出 / 原样导入
+ * ---------------------------------------------------------------------- */
+
+/**
+ * 导出当前配置，供 `features/config-sync.ts` 发布到窗口通道。
+ *
+ * 导出的是**规范化后**的对象，而不是存储里的原始字节：
+ * 脏数据（被改成字符串的布尔、多出来的未知键）不该跟着同步出去，
+ * 否则一家坏了会污染三家。
+ */
+export function exportSettings(): { raw: string; updatedAt: number } {
+  return { raw: JSON.stringify(getSettings()), updatedAt: readRevision() };
+}
+
+/**
+ * 导入对家的配置，写进本脚本存储，并把时间戳一并带过来。
+ *
+ * 与 `setSetting` 的区别：
+ *   1. 时间戳用的是**对家那份**的值，而不是 `Date.now()`。
+ *      这一点是收敛的关键：若这里打一个新时间，每家都会在每次进页时
+ *      把自己那份变成「最新」，三家永远互相覆盖。
+ *      带上对家的值，则「已采纳」这件事本身可被后续页面看见，
+ *      即使最初那份配置的来源不在场，内容也能继续传下去。
+ *   2. 不做迁移判断：这是一份明确的、已被对家规范化过的配置。
+ *
+ * @param updatedAt 对家那份的时间戳
+ * @returns 是否真的写入了（内容与本机完全相同时跳过，省一次无谓写盘）
+ */
+export function importSettings(raw: string, updatedAt: number): boolean {
+  const parsed = parse(raw);
+  if (Object.keys(parsed).length === 0) return false;
+
+  const incoming = normalize(parsed);
+  const next = JSON.stringify(incoming);
+  const current = JSON.stringify(getSettings());
+  // 内容不同就写；内容相同但时间戳更旧则什么都不用做
+  if (current === next) return false;
+
+  writeShared(next);
+  writeLocal(next);
+  touchRevision(updatedAt);
+  return true;
 }

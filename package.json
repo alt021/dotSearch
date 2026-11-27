@@ -24,6 +24,8 @@
     "check": "tsc --noEmit",
     "verify:strip": "node scripts/build.mjs --dev && node scripts/verify-strip.mjs",
     "verify:dark": "node scripts/build.mjs --dev && node scripts/verify-strip.mjs --dark",
+    "verify:switch": "node scripts/build.mjs --dev && node scripts/verify-switch.mjs",
+    "verify:sync": "node scripts/build-engine.mjs all --dev && node scripts/verify-sync.mjs",
     "verify:sanitize": "esbuild src/features/privacy.ts --bundle --format=esm --platform=neutral --outfile=.build/privacy-unit.mjs --log-level=silent && node scripts/verify-sanitize.mjs",
     "verify:settings": "node scripts/build-engine.mjs bing --dev && esbuild src/engines/bing.ts --bundle --format=esm --platform=node --outfile=.build/bing-unit.mjs --log-level=silent && node scripts/verify-settings.mjs",
     "verify:responsive": "node scripts/build-engine.mjs bing --dev && node scripts/verify-responsive.mjs",
@@ -35,7 +37,7 @@
     "verify:start": "node scripts/build.mjs --dev && node scripts/verify-live.mjs --document-start",
     "verify:intl": "node scripts/build.mjs --dev && node scripts/verify-live.mjs --proxy --document-start",
     "verify:www4": "node scripts/build.mjs --dev && node scripts/verify-live.mjs --host=www4.bing.com --proxy --document-start",
-    "verify:all": "node scripts/build.mjs --engine=all --dev && node scripts/verify-strip.mjs && node scripts/verify-strip.mjs --dark && node scripts/verify-live.mjs --document-start && npm run verify:google && npm run verify:baidu",
+    "verify:all": "node scripts/build.mjs --engine=all --dev && node scripts/verify-strip.mjs && node scripts/verify-strip.mjs --dark && node scripts/verify-switch.mjs && node scripts/verify-sync.mjs && node scripts/verify-live.mjs --document-start && npm run verify:google && npm run verify:baidu",
     "sample": "node scripts/fetch-sample.mjs",
     "sample:google": "node scripts/fetch-google-sample.mjs",
     "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\"",
@@ -43,6 +45,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.25.0",
+    "playwright-core": "^1.65.1",
     "typescript": "^5.7.0"
   }
 }

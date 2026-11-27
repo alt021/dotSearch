@@ -1,10 +1,16 @@
 /**
  * 页头菜单（popup）
  *
- * 在页头小标题「<引擎> — 检索」那一行的末尾放一个「菜单」文字按钮，
- * 点开后弹出该引擎的账户、站内功能入口，以及本脚本自己的「附加设置」。
+ * 在页头小标题「<引擎> — 检索」那一行的末尾放「切换」与「菜单」两个文字按钮：
  *
- * 这些原站入口随顶栏一起被移除，重写后需要一个替代品。
+ * - 「菜单」：该引擎的账户、站内功能入口，以及本脚本自己的「附加设置」。
+ *   这些原站入口随顶栏一起被移除，重写后需要一个替代品。
+ * - 「切换」：用另一个已安装的 dotSearch 引擎搜索当前关键词。
+ *   只有检测到其它版本时才出现（见 core/presence.ts），
+ *   且只列出检测到的那些引擎 —— 不列自己，也不列没装的。
+ *
+ * 两个 popup 共用同一套结构与样式，切换只是把条目从「外链」换成
+ * 「同一标签页的搜索结果页地址」。
  *
  * ## 为什么挂在页头而不是自己做浮层
  *
@@ -23,11 +29,20 @@
 import type { Feature } from '../types/feature.js';
 import type { EngineAdapter, MenuEntry } from '../types/engine.js';
 import { log } from '../core/env.js';
+import { getPeerEngines, onPresenceChange, switchUrl } from '../core/presence.js';
 import { MENU_SLOT_CLASS } from './strip-to-results.js';
 import { openSettingsPanel } from './settings-panel.js';
 
 /** 菜单按钮的类名（同时也是幂等判据） */
 export const MENU_BUTTON_CLASS = 'se-menu-btn';
+
+/**
+ * 「切换」按钮的类名。
+ *
+ * 与菜单按钮共用 `.se-menu-btn` 的视觉，另外单独标一个类，
+ * 供验证脚本区分「哪个按钮是切换」—— 两者文字与行为都不同。
+ */
+export const SWITCH_BUTTON_CLASS = 'se-switch-btn';
 
 /**
  * 「附加设置」按钮的类名，验证脚本据此定位。
@@ -39,6 +54,17 @@ export const SETTINGS_ENTRY_CLASS = 'se-menu-settings';
 
 /** 弹出面板 id，供 aria-controls 引用 */
 const POPUP_ID = 'se-menu-popup';
+
+/** 切换面板 id */
+export const SWITCH_POPUP_ID = 'se-switch-popup';
+
+/**
+ * 页头按钮簇里单个控件的包裹层。
+ *
+ * 每个控件（按钮 + 它的 popup）各自包一层，popup 才能贴着**自己的按钮**
+ * 弹出；若都挂在整个挂载点上，切换面板会跑到菜单按钮右侧去。
+ */
+const MENU_ITEM_CLASS = 'se-menu-item';
 
 /**
  * 收集本次菜单要展示的**外链**条目。
@@ -70,14 +96,14 @@ let cleanups: Array<() => void> = [];
 export const toolMenu: Feature = {
   id: 'tool-menu',
   name: '页头菜单',
-  description: '在页头小标题行末提供该引擎的账户与站内功能入口。',
+  description: '在页头小标题行末提供切换引擎、账户与站内功能入口。',
   engines: 'all',
 
   supports() {
     return true;
   },
 
-  onNavigate({ engine }) {
+  onNavigate({ engine, query }) {
     const slot = document.querySelector<HTMLElement>(`.${MENU_SLOT_CLASS}`);
     if (!slot) {
       // 页面尚未重写或页头结构变了，不静默失败
@@ -87,32 +113,64 @@ export const toolMenu: Feature = {
     // 幂等：已挂载则不重复插入
     if (slot.querySelector(`.${MENU_BUTTON_CLASS}`)) return;
 
+    const off: Array<() => void> = [];
+
+    /*
+     * 「切换」在「菜单」左侧。
+     * 只有本页出现了别的产物时才建，只有自己一个版本时这里什么都不加 ——
+     * 菜单里也不会凭空多出一个点了没反应的入口。
+     */
+    const switchItem = buildSwitchItem(engine, query, off);
+    if (switchItem) slot.append(switchItem);
+
     /*
      * 百度版没有账户 / Rewards / 搜索设置等条目，
      * popup 里只会剩「附加设置」一项。直接把按钮接到设置面板，
      * 不再为单项菜单多做一层展开与收起。
+     *
+     * 注意这只影响「菜单」这一半：切换仍然需要 popup。
      */
+    const menuItem = document.createElement('div');
+    menuItem.className = MENU_ITEM_CLASS;
+
     if (engine.directSettingsMenu) {
-      slot.append(buildDirectSettingsButton(engine));
-      cleanups = [];
+      menuItem.append(buildDirectSettingsButton(engine));
       log.info('页头设置按钮已挂载');
-      return;
+    } else {
+      const { button, popup } = buildMenu(engine);
+      menuItem.append(button, popup);
+      wire(button, popup, off);
+      log.info('页头菜单已挂载');
     }
 
-    const { button, popup } = buildMenu(engine);
-    slot.append(button, popup);
+    slot.append(menuItem);
 
-    cleanups = [];
-    wire(button, popup, cleanups);
-    log.info('页头菜单已挂载');
+    /*
+     * 同伴产物可能比本脚本晚注入（执行顺序不保证）。
+     * 那时页头已经建好，收到登记事件后再补一个切换按钮。
+     */
+    off.push(
+      onPresenceChange(() => {
+        if (slot.querySelector(`.${SWITCH_BUTTON_CLASS}`)) return;
+        const late = buildSwitchItem(engine, query, off);
+        if (late) slot.prepend(late);
+      }),
+    );
+
+    cleanups = off;
   },
 
   dispose() {
     for (const off of cleanups) off();
     cleanups = [];
-    // 只清掉自己插入的两个节点，页头其余部分保持不动
+    /*
+     * 只清掉自己插入的节点，页头其余部分保持不动。
+     * 按钮与 popup 都在包裹层里，整层移除即可。
+     */
+    document.querySelectorAll(`.${MENU_ITEM_CLASS}`).forEach((node) => node.remove());
     document.querySelector(`.${MENU_BUTTON_CLASS}`)?.remove();
     document.getElementById(POPUP_ID)?.remove();
+    document.getElementById(SWITCH_POPUP_ID)?.remove();
   },
 };
 
@@ -133,6 +191,70 @@ function buildDirectSettingsButton(engine: EngineAdapter): HTMLButtonElement {
   button.setAttribute('aria-label', '打开附加设置');
   button.addEventListener('click', () => openSettingsPanel({ engine }));
   return button;
+}
+
+/**
+ * 「切换」按钮与它的弹出面板。
+ *
+ * 结构与「菜单」完全一致：按钮 → `.se-menu-popup` → `.se-menu-nav` → 条目。
+ * 差别只有两点：条目是**已检测到的其它引擎**（不含自己），
+ * 以及点击后在同一标签页打开那个引擎的结果页。
+ *
+ * 没有同伴时返回 null，页头不会出现一个空按钮。
+ */
+function buildSwitchItem(
+  engine: EngineAdapter,
+  query: string,
+  off: Array<() => void>,
+): HTMLElement | null {
+  const peers = getPeerEngines(engine.id);
+  if (peers.length === 0) return null;
+
+  const item = document.createElement('div');
+  item.className = MENU_ITEM_CLASS;
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `${MENU_BUTTON_CLASS} ${SWITCH_BUTTON_CLASS}`;
+  button.textContent = '切换';
+  button.title = '用其它搜索引擎搜索当前关键词';
+  button.setAttribute('aria-haspopup', 'true');
+  button.setAttribute('aria-expanded', 'false');
+  button.setAttribute('aria-controls', SWITCH_POPUP_ID);
+
+  const popup = document.createElement('div');
+  popup.className = 'se-menu-popup';
+  popup.id = SWITCH_POPUP_ID;
+  popup.setAttribute('role', 'menu');
+  // 与菜单一致：收起时用 inert 屏蔽 Tab 与读屏
+  popup.toggleAttribute('inert', true);
+
+  const nav = document.createElement('nav');
+  nav.className = 'se-menu-nav';
+  nav.setAttribute('aria-label', '切换到其它搜索引擎');
+
+  for (const peer of peers) {
+    const link = document.createElement('a');
+    link.className = 'se-menu-link';
+    link.href = switchUrl(peer, query);
+    link.setAttribute('role', 'menuitem');
+    /*
+     * 与菜单里的外链不同：切换是「换一家再搜这个词」，
+     * 语义上是替换当前页面，因此留在同一标签页（不设 target）。
+     * 文字仍放进 span，理由与菜单条目相同：挡住外部样式表
+     * 可能加在链接上的下划线。
+     */
+    const label = document.createElement('span');
+    label.className = 'se-menu-label';
+    label.textContent = peer.name;
+    link.appendChild(label);
+    nav.appendChild(link);
+  }
+
+  popup.appendChild(nav);
+  item.append(button, popup);
+  wire(button, popup, off);
+  return item;
 }
 
 /** 构建「菜单」按钮与弹出面板 */
@@ -223,7 +345,12 @@ function buildSettingsEntry(engine: EngineAdapter): HTMLButtonElement {
   return button;
 }
 
-/** 绑定开关与关闭行为 */
+/**
+ * 绑定开关与关闭行为。
+ *
+ * 「切换」与「菜单」共用这一份实现 —— 两者的开合、Esc、点外部关闭
+ * 都应当完全一致，分开写迟早会有一边忘记处理。
+ */
 function wire(
   button: HTMLElement,
   popup: HTMLElement,

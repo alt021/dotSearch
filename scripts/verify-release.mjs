@@ -151,31 +151,26 @@ for (const [label, needle] of features) {
 }
 
 /* ---- 强调色：每个产物只带自己的品牌色 ---- */
-const theme =
-  engine === 'bing'
-    ? {
-        own: ['#008373', '#2ec4a6'],
-        foreign: ['#4285f4', '#8ab4f8', '#e30613', '#ff2a34'],
-      }
-    : engine === 'google'
-      ? {
-          own: ['#4285f4', '#8ab4f8'],
-          foreign: ['#008373', '#2ec4a6', '#e30613', '#ff2a34'],
-        }
-      : engine === 'baidu'
-        ? {
-            own: ['#2529d8', '#7d83ff'],
-            foreign: ['#008373', '#2ec4a6', '#4285f4', '#8ab4f8', '#e30613', '#ff2a34'],
-          }
-        : null;
-if (theme) {
+const THEME_COLORS = {
+  bing: ['#008373', '#2ec4a6'],
+  google: ['#4285f4', '#8ab4f8'],
+  baidu: ['#2529d8', '#7d83ff'],
+};
+const ownColors = THEME_COLORS[engine] ?? null;
+if (ownColors) {
+  // 干净地反推「别人的颜色」：少写一处就会漏检一个引擎
+  const foreignColors = Object.entries(THEME_COLORS)
+    .filter(([id]) => id !== engine)
+    .flatMap(([, colors]) => colors)
+    .concat(['#e30613', '#ff2a34']); // 项目主标识的瑞士红
+
   check(
     '强调色是本引擎品牌色',
-    theme.own.every((color) => src.toLowerCase().includes(color)),
+    ownColors.every((color) => src.toLowerCase().includes(color)),
   );
   check(
     '未混入其它引擎强调色',
-    theme.foreign.every((color) => !src.toLowerCase().includes(color)),
+    foreignColors.every((color) => !src.toLowerCase().includes(color)),
   );
 }
 

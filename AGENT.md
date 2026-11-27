@@ -37,8 +37,9 @@ npm run check       # 仅做 TypeScript 类型检查
 npm run verify      # 类型检查 + 构建
 npm run verify:google # Google 离线适配器 + 结果页 + 拼页验证
 npm run verify:baidu # 百度离线适配器 + 结果页 + 设置菜单 + 拼页验证
+npm run verify:switch # 产物联动：同伴检测、切换菜单内容与当前引擎排除
 npm run sample:google # 网络可用时抓取真实 Google 页面（可换地区域名 / 代理）
-npm run release:all # 三个产物分别做发版前检查
+npm run release:all # 各产物分别做发版前检查
 ```
 
 正式产物 `dist/*.user.js` **纳入版本控制**，供 jsDelivr 直接分发；
@@ -125,7 +126,8 @@ jsDelivr 公共 CDN：`https://cdn.jsdelivr.net/gh/alt021/dotSearch@main/...`。
 3. 页头「BING — 检索」那一行的末尾有 **菜单** 按钮，点开可见 **附加设置**
    （本脚本自己的功能，排在第一位；结果过滤是它的子页）、账户入口
    （未登录显示「点击登录 Bing」，已登录显示「已作为 X 登录」）、
-   Microsoft Rewards 与搜索设置
+   Microsoft Rewards 与搜索设置。装了不止一个引擎版本时，左侧还会多出
+   **切换** —— 用当前关键词换一家再搜（见「产物联动：切换引擎」）
 4. 结果链接应指向**真实站点地址**（而非 `bing.com/ck/a` 中转），点击在新标签打开
 5. 页面 DOM 应大幅缩减（实测 378 → 56 节点）
 6. 在「附加设置 → 结果过滤」里加一条 `csdn.net` → 选「隐藏该结果」，
@@ -261,8 +263,12 @@ src/
 ├── core/
 │   ├── runner.ts            调度：识别引擎 → 依次执行各功能
 │   ├── env.ts               日志、样式注入
-│   └── dom.ts               waitForSelector / SPA 导航监听 / 文本归一化
+│   ├── dom.ts               waitForSelector / SPA 导航监听 / 文本归一化
+│   ├── page-window.ts       取页面 window（presence 与 sync 共用同一对象）
+│   ├── sync-channel.ts      附加设置跨脚本通道：发布 / 读取配置快照
+│   └── presence.ts          产物联动：登记本引擎、读取其它已安装产物
 ├── engines/
+│   ├── ids.ts               引擎标识清单（运行时只带走这一行数组）
 │   ├── index.ts             引擎注册表（按 __SE_TARGET_ENGINE__ 裁剪）
 │   ├── bing.ts              ✅ 已接入（含账户入口、设置页折叠清单）
 │   ├── google.ts            ✅ 已接入（地区域名、start= 拼页、无账户钩子）
@@ -270,11 +276,12 @@ src/
 ├── features/
 │   ├── index.ts             功能注册表（顺序即执行顺序）
 │   ├── strip-to-results.ts  结果页重写：重建页面 + 保留隐藏数据源 + 页码状态 + 序号
-│   ├── tool-menu.ts         页头「菜单」按钮与弹出面板
+│   ├── tool-menu.ts         页头「切换」/「菜单」按钮与弹出面板
 │   ├── filter-store.ts      过滤规则存储（GM 脚本级存储，跨源共享）
 │   ├── filter-panel.ts      过滤设置浮层（嵌在「附加设置」里）
 │   ├── settings-panel.ts    「附加设置」总面板（过滤是它的子页）
 │   ├── settings-store.ts    各项开关的持久化
+│   ├── config-sync.ts       附加设置跨脚本互通的编排（发布 / 采纳）
 │   ├── settings-cleanup.ts  在必应设置页折叠已被本脚本取代的项
 │   ├── privacy.ts           链接净化（去掉追踪参数，可选）
 │   ├── load-more.ts         拼页：SHOW MORE / 自动加载（上限 100 条）
@@ -295,6 +302,8 @@ scripts/
 ├── verify-pagination.mjs     拼页状态：按钮就位、序号随 first= 连续
 ├── verify-google.mjs         Google：适配器纯逻辑 + 离线 SERP + start= 拼页
 ├── verify-baidu.mjs          百度：适配器纯逻辑 + 离线 SERP + 设置菜单 + pn= 拼页
+├── verify-switch.mjs         产物联动：同伴检测、切换菜单、当前引擎排除
+├── verify-sync.mjs           附加设置跨脚本互通：继承、收敛、升级与边界
 ├── verify-session.mjs        账户会话检测（桌面顶栏）
 ├── verify-settings.mjs       附加设置与设置页折叠验证
 ├── verify-sanitize.mjs       链接净化单测
@@ -335,6 +344,46 @@ assets/icon/                  标识与各引擎变体（唯一来源，README �
   开发构建保留可读格式。
 - 产物名由 `slug` 派生（`dotSearch-bing.user.js`），
   构建脚本、本地服务、验证脚本都从同一处取，**不写死文件名**。
+
+### 产物联动：切换引擎
+
+页头在「菜单」左侧还有一个「切换」，用当前关键词换一家引擎再搜一次。
+它只在**装了不止一个** dotSearch 产物时出现，且只列真正装着的那些 ——
+不列自己，也不列没装的。实现见 `core/presence.ts`。
+
+#### 为什么必须跨引擎注入
+
+用户脚本之间**没有共享存储**：
+
+- `GM_getValue` / `GM_setValue` 按脚本实例隔离，多个产物即使同名同命名空间也读不到彼此；
+- `localStorage` 按源隔离，`bing.com` 读不到 `google.com` 写的键。
+
+所以「知道对方装没装」只有一条路：让产物**同时出现在同一个页面上**。
+`meta.ts` 的 `PEER_INCLUDES` 给每个产物追加其它引擎搜索页的 `@include`，
+产物在那里**只登记、不接管**：往页面 window（`unsafeWindow`）写入
+`{ name, origin, path, param }`，随即退出 —— 不重写、不注入样式、
+也不置位永页机标记（`setPagetualOptOut` 只在接管本页时执行，
+否则同伴页面上会把那个引擎自己的翻页赶走）。
+
+#### 这条通道的边界
+
+- **可访问域名变多**：产物头部会声明其它引擎的搜索页（以 `@include` 追加，
+  不动各自的 `@match`，`verify-artifacts` 的「只带本引擎 @match」仍然成立）。
+  只覆盖搜索结果页，设置页与首页不参与。
+- **检测 = 本页此刻在跑哪些产物**。同伴被禁用、注入失败，都按「没装」处理，
+  切换项随之消失 —— 不会留下点了没反应的入口。也正因为是「此刻在跑」，
+  新装一个版本后要**刷新页面**才会出现（脚本只在页面加载时注入一次）。
+- **登记表挂在页面 window 上**，页面脚本也能改。`presence.ts` 因此用
+  `ALLOWED_HOSTS` 校验主机名：登记项只用来拼切换地址，不能成为任意跳转入口。
+- 切换在**同一标签页**打开（等于是换一家再搜一次）；菜单里的站内入口仍是
+  新标签页。两者语义不同，不要为了「统一」把切换改成新标签页。
+
+#### UI
+
+「切换」与「菜单」共用同一套 popup 结构（`.se-menu-popup` → `.se-menu-nav`
+→ `.se-menu-link`）与开合逻辑（`wire()`）；每个按钮各包一层 `.se-menu-item`
+作为 popup 的定位参照，否则两个面板会一起从最右侧弹出。
+同伴晚于本脚本注入时，靠 `dotsearch:presence` 事件补建切换按钮。
 
 ### 标识与图标（`assets/icon/`）
 
@@ -449,8 +498,8 @@ Bing / Google / 百度换词都不刷新整页，只改 URL 和部分 DOM。因�
 
 1. 在 `src/engines/` 新增适配器，并在 `src/meta.ts` 的 `ENGINE_BUILDS` 加一项
    （`displayName` / `slug` / `matches` / 可选 `includes` / `iconFile`）。
-2. 实现 `pagination`（偏移参数、0/1 起、每页条数档位、分页线索选择器），
-   再把引擎 id 加进 `load-more.ts` 与 `pagetual-guard.ts` 的 `engines`。
+2. 视引擎决定要不要实现 `pagination`（偏移参数、0/1 起、每页条数档位、分页线索选择器）；
+   需要拼页时再把引擎 id 加进 `load-more.ts` 与 `pagetual-guard.ts` 的 `engines`。
 3. 实测校正选择器——**这是最容易出错的一步**，务必在真实结果页上验证。
 
 来源行展示：
@@ -515,11 +564,13 @@ Google 额外注意：
 | `npm run verify:pagination` | 拼页状态：旧页码栏已移除，序号随 `first=` 连续 |
 | `npm run verify:google` | Google 离线验证：地区域名、网页搜索识别、SERP 重写、`start=` 拼页、无账户入口 |
 | `npm run verify:baidu` | 百度离线验证：首页首搜整页跳转、自然结果提取、菜单直开附加设置、`pn=` 拼页、根字号复位 |
+| `npm run verify:switch` | 联动：同伴产物检测、切换菜单内容与当前引擎排除、伪造登记被忽略 |
+| `npm run verify:sync` | 附加设置跨脚本互通：继承、三家收敛、时间戳裁决、升级场景、畸形登记表 |
 | `npm run verify:session` | 账户会话检测（桌面顶栏） |
 | `npm run verify:settings` | 附加设置面板与设置页折叠 |
 | `npm run verify:sanitize` | 链接净化单测（不起浏览器） |
 | `npm run verify:artifacts` / `release:bing` / `release:google` / `release:baidu` | 按引擎的产物自检与发版前检查 |
-| `npm run verify:all` | 三个引擎的离线验证 + 实时 Bing document-start |
+| `npm run verify:all` | 全部引擎的离线验证 + 实时 Bing document-start |
 
 三条经验值得记住：
 
@@ -529,13 +580,19 @@ Google 额外注意：
 - **`--proxy` 与 `--host` 都要跑。** 必应按 IP 分流、又有多个等价入口，
   一版的时序问题另一版不一定复现。
 - **所有验证统一在本机 Obscura 中运行**（路径在 `scripts/lib/browser.mjs`，
-  改浏览器只改这一处）。Obscura 通过 `obscura serve` 暴露 CDP，
-  验证脚本用 `playwright-core` 的 `connectOverCDP()` 驱动；
+  改浏览器只改这一处）。启动方式是 `obscura serve --ready-file <临时文件>`：
+  就绪文件里带真实的 host / port / pid，读到再连 CDP，不靠猜端口。
+  驱动用 `playwright-core` 的 `connectOverCDP()`；它现在是仓库的
+  **devDependency**（`npm install` 即装好），不再从外部工作区的绝对路径加载。
   本地验证页需要 `--allow-private-network`。
 - **Obscura 0.2.x 的能力边界要记住**：不产生新标签页、`:focus` / `:hover`
   的 CSS 匹配不可靠、`getComputedStyle().userSelect` 为空、
   表单控件的 border 简写不解析 `var()`。`verify-strip` 已按这些限制
   跳过对应视觉断言，其它 DOM / 网络 / 重写断言仍然有效。
+- **`browser.close()` 可能等不到回执。** 页面已全部关闭、服务仍在，
+  但 `Browser.close` 命令偶尔不 resolve，脚本就卡在最后一行不退出。
+  `scripts/lib/browser.mjs` 因此给关闭加了 10 秒上限，超时直接杀掉
+  Obscura 服务进程；关闭属于收尾，不能让它拖住整轮验证。
 
 ---
 
@@ -647,6 +704,59 @@ badge 标签位置与结果完好性、hide 保留序号与灰字占位、
 配一份可携带的存储桩模拟脚本级存储，断言 A 源配的规则
 在 B 源能列出、能生效，且 B 源自身的 `localStorage` 始终为空 ——
 证明规则确实走的是共享存储，而不是碰巧同源。
+
+### 附加设置跨脚本互通
+
+「附加设置」里的三样配置 —— 净化链接、自动加载更多结果、结果过滤规则 ——
+在三个产物之间**通用**：在任意一家改，其余两家不用再改就能看到并生效。
+
+**为什么不能靠存储本身**：`GM_getValue` / `GM_setValue` 按脚本实例隔离，
+三个产物读不到彼此的值（同一条限制，见上一节）；`localStorage` 又按源隔离。
+
+**怎么做**：复用「同页共现」这条通道（`core/sync-channel.ts`）。
+
+1. 每个产物启动时把**自己的**配置连同「最后写入时刻」发布到页面 window
+   （`features/config-sync.ts` 的 `publishAllConfig`，在 `index.ts` 里
+   **不区分本页是否归本引擎管**，与联动登记同位置）；
+2. 真正接管页面的那个产物，在功能读取配置**之前**
+   （`runner.ts` 拿到结果容器之后）从窗口里挑出最新的一份采纳进自己的存储
+   （`applySyncedConfig`）。
+
+采纳只发生在接管页面的产物里 —— 同伴页面上产物只发布、随即退出，
+所以真实旅程是「在 Bing 配好 → 打开 Google 页 → 打开百度页」。
+
+**裁决是全序的，且与「我是谁」无关**（否则三家会各说各话）：
+
+| 步骤 | 规则 | 为什么 |
+| --- | --- | --- |
+| 1 | 时间戳大者胜 | 用户在三家分别改过时，以最后一次为准 |
+| 2 | 时间戳相同 → 按 `ENGINE_IDS` 次序 | 保证同一页面上所有产物算出同一个赢家 |
+| 3 | 三份都还是 0（升级上来）→ 先看内容谁非默认 | 否则 Bing 的出厂默认会盖掉 Google 真的开过的开关 |
+
+第 3 条是**升级场景的回归点**：刚升级时三份配置都没有时间戳，
+若直接按引擎顺序硬挑，用户的真实设置会凭空消失。
+
+**时间戳只在「用户改动」时推进**（`setSetting` / `setRules`），
+导入对家配置时带的是**对家那份的值**，不是 `Date.now()` ——
+否则每家每次进页都把自己刷成最新，三家永远互相覆盖，收敛不了。
+
+**⚠️ 共享存储可用时它就是时间戳的唯一来源，不能退回 `localStorage`。**
+`localStorage` 按源共享，同一页面上三个产物会读到同一个值，
+时间戳失去区分度；实测表现为「全新的 Google 用默认值盖掉了 Bing 的真实设置」。
+
+**边界**：同步发生在**页面加载时**，改动要等下次进入某个引擎的搜索页才传过去
+（与过滤规则「跨标签实时同步没做」一致）。只同步数据，不同步「谁该生效」。
+
+验证：`npm run verify:sync`，用三份产物 + 三套独立 GM 存储桩跑，
+覆盖继承、收敛、注入顺序无关、时间戳裁决、升级场景、单产物、
+畸形登记表、以及净化链接端到端生效。
+
+### 已实现：产物联动（切换引擎）
+
+页头的「切换」用当前关键词换一家 dotSearch 引擎再搜一次。
+只装了单个版本时按钮不出现；装了多个时只列检测到的那些，且不含当前引擎。
+检测方式、权限面与边界见「架构约定 → 产物联动：切换引擎」。
+`npm run verify:switch` 覆盖四种组合（多版本 / 单版本 / 全无 / 登记被篡改）。
 
 ### 已知取舍
 

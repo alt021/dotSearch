@@ -1,17 +1,26 @@
 /**
- * 测试用浏览器：全项目统一指向本机 Obscura。
+ * 测试用浏览器接入层：统一指向本机 Obscura。
  *
- * 为什么单独抽一个模块：浏览器路径与启动方式原先散落在多个脚本里，
- * 迁移或升级浏览器时要改多处、且容易漏改。收敛到这里后，
- * 「测试跑在哪个浏览器」在代码里只有一个出处。
+ * ## 接入方式
  *
- * 关于 Obscura：
- *   它是无头浏览器，通过 `obscura serve` 暴露 Chrome DevTools Protocol，
- *   因此可以用 playwright-core 的 `chromium.connectOverCDP()` 驱动。
- *   与旧的 executablePath 方式不同，这里启动的是一个**服务进程**，
- *   脚本结束时必须把它连同子进程一起关掉。
+ * Obscura 通过 `obscura serve` 暴露 Chrome DevTools Protocol（CDP）。
+ * 本模块负责三件事，验证脚本只调 `launchObscura()` / `launchObscuraPersistent()`：
  *
- * 常用参数：
+ *   1. 用 `--ready-file` 启动服务，**等它真正就绪**再连接
+ *      （就绪文件里带实际监听的 host / port / pid，比盲猜端口可靠）；
+ *   2. 在页面侧把 CDP 包装成 `playwright-core` 的 `Browser` / `Page`，
+ *      验证脚本照常 `page.evaluate()` / `page.goto()`；
+ *   3. 关闭时先等 CDP 回执（有上限），再确保服务进程退出，
+ *      避免「页面关完了、进程还在」把整轮验证卡死。
+ *
+ * ## 依赖
+ *
+ * `playwright-core` 是仓库自己的 devDependency（`npm install` 即装好），
+ * 不再从某个外部工作区的绝对路径加载 —— 换机器 / 清理目录都不会失联。
+ * Obscura 本身是独立可执行文件，路径见 `OBSCURA`。
+ *
+ * ## 常用参数
+ *
  *   --allow-private-network  允许访问 127.0.0.1 上的本地验证页
  *   --proxy                  走本机代理（默认 127.0.0.1:7890，可用 SE_PROXY 覆盖）
  *   --storage-dir            持久化 Cookie / 缓存（实时验证用）
@@ -19,7 +28,7 @@
  *
  * 运行这些脚本需要在沙箱外（浏览器进程无法在沙箱内启动）。
  */
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -27,11 +36,12 @@ import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+const { chromium } = require('playwright-core');
 
 /** 本模块位于 <root>/scripts/lib/，上溯三层即项目根 */
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
-/** 本机 Obscura 可执行文件 */
+/** 本机 Obscura 可执行文件（唯一出处，换路径只改这里） */
 export const OBSCURA = 'C:/Users/AmeXE2/Documents/Programs/Tools/Obscura/obscura.exe';
 
 /** 实时测试共用的持久化配置目录（Obscura --storage-dir） */
@@ -61,8 +71,11 @@ export const OBSCURA_SUPPORTS = Object.freeze({
 
 export const NEW_TABS_SUPPORTED = OBSCURA_SUPPORTS.newTabs;
 
-/** 驱动用的客户端库（在隔离的 Node 工作区内，不污染本仓库的依赖） */
-const PLAYWRIGHT = 'C:/Users/AmeXE2/.workbuddy/binaries/node/workspace/node_modules/playwright-core';
+/** 等待 CDP 关闭回执的上限；超时直接杀服务进程 */
+const CLOSE_TIMEOUT_MS = 10_000;
+
+/** 启动服务到 CDP 可连接的上限 */
+const START_TIMEOUT_MS = 20_000;
 
 /** 已启动的 Obscura 服务进程；进程退出时兜底清理 */
 const children = new Set();
@@ -82,10 +95,7 @@ function installExitHook() {
   });
 }
 
-/**
- * 确认 Obscura 存在。
- * 提前报错并给出可操作的提示，好过后面冒出一堆与浏览器无关的诡异失败。
- */
+/** 确认 Obscura 存在，提前给出可操作的提示 */
 export function assertObscura() {
   if (existsSync(OBSCURA)) return;
   console.error(`找不到 Obscura：${OBSCURA}`);
@@ -106,6 +116,22 @@ async function freePort() {
   return port;
 }
 
+/**
+ * 给一个 Promise 加超时上限。
+ *
+ * 只用于**收尾**（浏览器关闭）：正常路径在毫秒级完成，
+ * 卡住时也必须让脚本继续走到 process.exit，而不是无限等待。
+ */
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms);
+    // 正常关闭后不该因为这个定时器多活 10 秒
+    timer.unref?.();
+  });
+  return Promise.race([promise.finally(() => clearTimeout(timer)), timeout]);
+}
+
 function proxyToString(proxy) {
   if (!proxy) return null;
   if (typeof proxy === 'string') return proxy;
@@ -115,8 +141,8 @@ function proxyToString(proxy) {
   return value;
 }
 
-function buildArgs(port, options) {
-  const args = ['serve', '-p', String(port)];
+function buildArgs(port, readyFile, options) {
+  const args = ['serve', '-p', String(port), '--ready-file', readyFile];
 
   if (options.allowPrivateNetwork !== false) args.push('--allow-private-network');
   if (options.quiet !== false) args.push('--quiet');
@@ -132,24 +158,71 @@ function buildArgs(port, options) {
 }
 
 /**
- * 启动 Obscura 服务并连上 CDP。
+ * 读取并解析 Obscura 的 `--ready-file`。
+ * 成功时返回 `{ host, port, pid }`；文件尚未写出 / 内容不完整时返回 null。
+ */
+function readReadyFile(file) {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed.port !== 'number') return null;
+    return {
+      host: typeof parsed.host === 'string' ? parsed.host : '127.0.0.1',
+      port: parsed.port,
+      pid: typeof parsed.pid === 'number' ? parsed.pid : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 等 Obscura 写出就绪文件。
+ *
+ * 这比「轮询 /json/version」更可靠：文件是在 V8 与监听套接字都就绪后
+ * 原子写入的，读到内容即可连接；同时能拿到真实端口与 pid。
+ */
+async function waitForReady(readyFile, proc, timeout) {
+  const deadline = Date.now() + timeout;
+  let exitCode = null;
+  proc.once('exit', (code) => {
+    exitCode = code;
+  });
+
+  while (Date.now() < deadline) {
+    if (exitCode !== null) {
+      throw new Error(`Obscura 启动失败（退出码 ${exitCode}）`);
+    }
+    const ready = readReadyFile(readyFile);
+    if (ready) return ready;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`等待 Obscura 就绪超时（${timeout}ms）：${readyFile}`);
+}
+
+/**
+ * 启动 Obscura 并连上 CDP。
  * @param {object} [options]
  * @param {object|string} [options.proxy]  代理，如 { server: 'http://127.0.0.1:7890' }
  * @param {string} [options.userAgent]
  * @param {string} [options.storageDir]
  * @param {boolean} [options.stealth]
  * @param {boolean} [options.allowPrivateNetwork] 默认 true
- * @param {number} [options.timeout] 等待 CDP 就绪的毫秒数
+ * @param {number} [options.timeout] 等待就绪的毫秒数
  */
 async function startObscura(options = {}) {
   assertObscura();
   installExitHook();
 
   const port = await freePort();
-  const args = buildArgs(port, options);
-  const logs = [];
+  const readyDir = join(root, '.build');
+  mkdirSync(readyDir, { recursive: true });
+  const readyFile = join(
+    readyDir,
+    `obscura-ready-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.json`,
+  );
 
-  const proc = spawn(OBSCURA, args, {
+  const logs = [];
+  const proc = spawn(OBSCURA, buildArgs(port, readyFile, options), {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
@@ -166,76 +239,52 @@ async function startObscura(options = {}) {
   proc.stderr?.setEncoding('utf8');
   proc.stdout?.on('data', capture);
   proc.stderr?.on('data', capture);
+  proc.once('exit', () => children.delete(proc));
 
-  let exitCode = null;
-  proc.once('exit', (code) => {
-    exitCode = code;
-    children.delete(proc);
-  });
-
-  const timeout = options.timeout ?? 20_000;
-  const deadline = Date.now() + timeout;
-  const endpoint = `http://127.0.0.1:${port}`;
-
-  while (Date.now() < deadline) {
-    if (exitCode !== null) {
-      throw new Error(
-        `Obscura 启动失败（退出码 ${exitCode}）\n${logs.slice(-12).join('\n')}`,
-      );
-    }
-    try {
-      const res = await fetch(`${endpoint}/json/version`);
-      if (res.ok) break;
-    } catch {
-      /* 服务还没监听 */
-    }
-    await new Promise((resolve) => setTimeout(resolve, 120));
-  }
-
-  if (Date.now() >= deadline) {
-    try {
-      proc.kill();
-    } catch {
-      /* ignore */
-    }
-    throw new Error(`等待 Obscura CDP 就绪超时（${timeout}ms）\n${logs.slice(-12).join('\n')}`);
-  }
-
-  const { chromium } = require(PLAYWRIGHT);
-  let browser;
-  try {
-    browser = await chromium.connectOverCDP(endpoint);
-  } catch (err) {
-    try {
-      proc.kill();
-    } catch {
-      /* ignore */
-    }
-    throw new Error(`连接 Obscura CDP 失败：${err?.message ?? err}\n${logs.slice(-12).join('\n')}`);
-  }
-
+  /** 服务进程与就绪文件里的 pid 都要收掉（worker 模式可能不是同一个） */
+  const pids = new Set(proc.pid ? [proc.pid] : []);
   let stopped = false;
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    try {
-      proc.kill();
-    } catch {
-      /* ignore */
+    for (const pid of pids) {
+      try {
+        process.kill(pid);
+      } catch {
+        /* 已退出 */
+      }
     }
+    rmSync(readyFile, { force: true });
   };
 
-  const originalClose = browser.close.bind(browser);
-  browser.close = async () => {
-    try {
-      await originalClose().catch(() => {});
-    } finally {
-      stop();
-    }
-  };
-  browser.on('disconnected', stop);
+  try {
+    const ready = await waitForReady(readyFile, proc, options.timeout ?? START_TIMEOUT_MS);
+    if (ready.pid) pids.add(ready.pid);
 
-  return { browser, port, stop, originalClose };
+    const endpoint = `http://${ready.host}:${ready.port}`;
+    const browser = await chromium.connectOverCDP(endpoint);
+
+    /*
+     * `browser.close()` 会向 Obscura 发 Browser.close 并**等它回执**。
+     * 实测偶尔收不到回执（页面已全部关闭、服务仍在，但命令永不 resolve），
+     * 验证脚本就卡在最后一行不退出。关闭只是收尾，必须有上限。
+     */
+    const originalClose = browser.close.bind(browser);
+    browser.close = async () => {
+      try {
+        await withTimeout(originalClose().catch(() => {}), CLOSE_TIMEOUT_MS);
+      } finally {
+        stop();
+      }
+    };
+    browser.on('disconnected', stop);
+
+    return { browser, port: ready.port, stop, originalClose };
+  } catch (err) {
+    stop();
+    const detail = logs.slice(-12).join('\n');
+    throw new Error(`${err?.message ?? err}${detail ? `\n${detail}` : ''}`);
+  }
 }
 
 /**
@@ -275,13 +324,16 @@ export async function launchObscuraPersistent(userDataDir, options = {}) {
   const originalContextClose = context.close.bind(context);
   context.close = async () => {
     try {
-      await originalContextClose().catch((err) => {
-        // 默认 context 关闭会连带关掉浏览器，之后再次 close 可能报“已关闭”
-        if (!/closed|disconnected|target/i.test(String(err?.message ?? err))) throw err;
-      });
+      await withTimeout(
+        originalContextClose().catch((err) => {
+          // 默认 context 关闭会连带关掉浏览器，之后再次 close 可能报“已关闭”
+          if (!/closed|disconnected|target/i.test(String(err?.message ?? err))) throw err;
+        }),
+        CLOSE_TIMEOUT_MS,
+      );
     } finally {
       try {
-        await originalClose().catch(() => {});
+        await withTimeout(originalClose().catch(() => {}), CLOSE_TIMEOUT_MS);
       } catch {
         /* ignore */
       }

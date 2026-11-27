@@ -1002,8 +1002,21 @@ const guardBefore = await page.evaluate(() => {
   };
 });
 
-// 等兜底清理的合并窗口（100ms）走完
-await page.waitForTimeout(600);
+/*
+ * 等兜底清理的合并窗口（100ms）走完。
+ *
+ * 不用「固定睡 600ms 再断言」：浏览器在机器繁忙时定时器会被推迟，
+ * 固定等待会把「还没轮到清理」误判成「清理失效」（曾偶发过一次）。
+ * 这里轮询到侧栏消失为止，最多 3 秒；真失效时仍然会失败。
+ */
+const guardDeadline = Date.now() + 3000;
+while (Date.now() < guardDeadline) {
+  const cleaned = await page.evaluate(
+    () => document.getElementById('pagetual-sideController') === null,
+  );
+  if (cleaned) break;
+  await page.waitForTimeout(100);
+}
 
 const guardAfter = await page.evaluate(() => ({
   sideController: document.getElementById('pagetual-sideController') !== null,

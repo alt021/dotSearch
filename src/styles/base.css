@@ -538,14 +538,44 @@ body.se-stripped > header {
   /* 按基线对齐：菜单是文字标签，与小标题的字底对齐才不显歪 */
   align-items: baseline;
   justify-content: space-between;
+  /* 窄屏放不下时整簇按钮折到下一行，而不是把按钮压成竖排 */
+  flex-wrap: wrap;
   gap: 1rem;
   /* 与下方搜索框的间距统一在这里设置 */
   margin-bottom: 1.75rem;
 }
 
-/* 挂载点：同时作为弹出层的定位参照 */
+/*
+ * 挂载点：一行内并排放「切换」与「菜单」。
+ *
+ * 用**块级容器 + 行内块按钮**，与拆分前「只有一个按钮」的结构一致：
+ * 宽度由文字内容决定，不依赖 flex 的宽度分配，
+ * 窄屏下也不会把两个汉字挤成上下两行。
+ * 两个条目由脚本追加，元素之间没有空白文本节点，天然不留间隙。
+ *
+ * `flex: none` 针对外层 `.se-brand-row`（flex 容器）：不允许收缩。
+ */
 .se-menu-slot {
+  display: block;
+  flex: none;
+}
+
+/*
+ * 单个控件（按钮 + 它的 popup）。
+ *
+ * popup 用 position: absolute 贴在自己的按钮下方，
+ * 因此定位参照必须是这一层而不是整个挂载点 ——
+ * 否则两个面板会一起从最右侧弹出，切换面板跑到菜单按钮那里去。
+ */
+.se-menu-item {
   position: relative;
+  display: inline-block;
+  vertical-align: baseline;
+}
+
+/* 两个条目之间的间距；行内块相邻时不会有空白，只能靠外边距 */
+.se-menu-item + .se-menu-item {
+  margin-left: 1.25rem;
 }
 
 /* ---- 触发按钮 ---- */
@@ -556,6 +586,8 @@ body.se-stripped > header {
  * 视觉上像是那一行的自然延续，而不是外挂的控件。
  */
 .se-menu-btn {
+  /* 中文按钮保持单行：窄屏或字体回退时不把「切换」拆成上下两行 */
+  white-space: nowrap;
   padding: 0;
   font: inherit;
   font-size: 0.75rem;

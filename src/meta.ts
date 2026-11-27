@@ -7,9 +7,13 @@
  */
 
 /**
- * 引擎标识。新增引擎时同步扩展此列表，types/engine.ts 会据此推导类型。
+ * 引擎标识。清单本身放在 `engines/ids.ts`：
+ * 运行时模块（presence / 类型）只该带走那一行数组，
+ * 而不是把这个文件里所有匹配规则一并打进产物。
  */
-export const ENGINE_IDS = ['bing', 'google', 'baidu'] as const;
+import { ENGINE_IDS } from './engines/ids.js';
+
+export { ENGINE_IDS };
 
 /**
  * 注入页面的脚本权限。
@@ -62,61 +66,124 @@ export interface EngineBuild {
   iconFile?: string;
 }
 
+/**
+ * 注入规则按引擎拆开写，产物再按需拼装。
+ *
+ * 这样「本引擎要管哪些页面」与「联动需要出现在哪些页面」是两件事，
+ * 产物头部不必复制一遍长列表，读的人也能一眼分清。
+ */
+
+/**
+ * 必应的搜索前端。
+ *
+ * ⚠️ 第一条通配已覆盖必应的**全部**搜索前端：
+ * www / cn / www2 / www4 …（以及以后新增的别名），
+ * 因此**新增备用子域在功能上不需要改这里**。
+ * 实测 www3 / www5 / www6 会 302 回 cn.bing.com 首页，构不成入口。
+ *
+ * 后两条相对通配是冗余的，保留是因为它们是**实际验收过、也希望用户用到**
+ * 的入口：写出来既方便阅读排查，也让「脚本会在哪些站点上跑」
+ * 在头部一目了然，不必去推导通配的语义。
+ *
+ * 真正决定「这个站点算不算必应搜索页」的是 engines/bing.ts 的
+ * isBingHost（后缀判定）—— 那才是曾漏掉 www4、导致脚本静默退出的地方；
+ * @match 只是**注入**门槛，两者缺一不可。
+ */
+const BING_SEARCH_MATCHES = [
+  '// @match        *://*.bing.com/search*',
+  '// @match        *://cn.bing.com/search*',
+  '// @match        *://www4.bing.com/search*',
+];
+
+/**
+ * 必应设置页：脚本会在这里折叠已被取代的设置项。
+ *
+ * 用通配覆盖全部子域（cn / www2 / www4 …），
+ * 与搜索页保持一致 —— 各入口的设置页是等价的，
+ * 只给 www 加规则会导致「换个域进来就看不到折叠」。
+ * 只有必应产物需要它。
+ */
+const BING_SETTINGS_MATCHES = ['// @match        *://*.bing.com/account/general*'];
+
+/**
+ * Google 的常见地区入口。
+ *
+ * 列出它们方便阅读与排查；真正的兜底是 GOOGLE_SEARCH_INCLUDE 正则。
+ * Google 的地区域名远不止这些，@match 无法用 `google.*` 通配
+ * （@match 不允许把 * 放在域名中间），所以必须补一条正则。
+ */
+const GOOGLE_SEARCH_MATCHES = [
+  '// @match        *://www.google.com/search*',
+  '// @match        *://www.google.com.hk/search*',
+  '// @match        *://www.google.co.jp/search*',
+  '// @match        *://www.google.co.uk/search*',
+  '// @match        *://www.google.com.tw/search*',
+  '// @match        *://www.google.com.sg/search*',
+  '// @match        *://www.google.de/search*',
+  '// @match        *://www.google.fr/search*',
+];
+
+/** Google 的地区域名兜底（同时也是联动登记用的规则） */
+const GOOGLE_SEARCH_INCLUDE =
+  '// @include      /^https?:\\/\\/(?:www\\.)?google\\.[a-z]{2,3}(?:\\.[a-z]{2})?\\/search(?:[\\/?#]|$)/';
+
+/** 百度的搜索结果页（含裸域 /s） */
+const BAIDU_SEARCH_MATCHES = [
+  '// @match        *://www.baidu.com/s*',
+  '// @match        *://baidu.com/s*',
+];
+
+/**
+ * 百度首页。
+ *
+ * 首页本身没有结果列表，注入它是为了在首次搜索走 AJAX 之前
+ * 拦截提交并强制整页跳到 /s。只匹配根路径 / index.html / 查询串，
+ * 不把脚本铺到百度的其它子页面。只有百度产物需要它。
+ */
+const BAIDU_HOME_INCLUDES = [
+  '// @include      /^https?:\\/\\/(?:www\\.)?baidu\\.com\\/(?:[?#]|index\\.html(?:[?#]|$)|$)/',
+];
+
+/**
+ * 联动登记用的注入规则（见 `core/presence.ts`）。
+ *
+ * 用户脚本之间读不到彼此的存储，产物只能在**同一个页面上同时运行**
+ * 时才能互相看见。因此每个产物都要在**其它引擎的搜索结果页**上
+ * 注入一次：在那里只登记「本引擎可用」，随即退出，不重写、不注入样式。
+ *
+ * 只为登记而注入，所以只覆盖搜索结果页 —— 设置页、首页不参与。
+ * 这会让脚本头部的可访问域名变多，但那是「切换」能列出真实已安装版本
+ * 的唯一办法；没有这一步就只能靠猜。
+ */
+export const PEER_INCLUDES: Record<string, string> = {
+  bing: '// @include      /^https?:\\/\\/(?:[a-z0-9-]+\\.)*bing\\.com\\/search(?:[\\/?#]|$)/',
+  google: GOOGLE_SEARCH_INCLUDE,
+  baidu: '// @include      /^https?:\\/\\/(?:www\\.)?baidu\\.com\\/s(?:[\\/?#]|$)/',
+};
+
 export const ENGINE_BUILDS: Record<string, EngineBuild> = {
   bing: {
     displayName: 'dotSearch for Bing',
     slug: 'bing',
     iconFile: 'dotsearch-bing.svg',
-    /*
-     * ⚠️ 第一条通配已覆盖必应的**全部**搜索前端：
-     * www / cn / www2 / www4 …（以及以后新增的别名），
-     * 因此**新增备用子域在功能上不需要改这里**。
-     * 实测 www3 / www5 / www6 会 302 回 cn.bing.com 首页，构不成入口。
-     *
-     * 后两条相对通配是冗余的，保留是因为它们是**实际验收过、也希望用户用到**
-     * 的入口：写出来既方便阅读排查，也让「脚本会在哪些站点上跑」
-     * 在头部一目了然，不必去推导通配的语义。
-     *
-     * 真正决定「这个站点算不算必应搜索页」的是 engines/bing.ts 的
-     * isBingHost（后缀判定）—— 那才是曾漏掉 www4、导致脚本静默退出的地方；
-     * @match 只是**注入**门槛，两者缺一不可。
-     */
-    matches: [
-      '// @match        *://*.bing.com/search*',
-      '// @match        *://cn.bing.com/search*',
-      '// @match        *://www4.bing.com/search*',
-      /*
-       * 设置页：脚本会在这里折叠已被取代的设置项。
-       *
-       * 用通配覆盖全部子域（cn / www2 / www4 …），
-       * 与搜索页保持一致 —— 各入口的设置页是等价的，
-       * 只给 www 加规则会导致「换个域进来就看不到折叠」。
-       */
-      '// @match        *://*.bing.com/account/general*',
-    ],
+    matches: [...BING_SEARCH_MATCHES, ...BING_SETTINGS_MATCHES],
+    // 联动登记：其它引擎的搜索页，只登记、不接管
+    includes: [PEER_INCLUDES.google!, PEER_INCLUDES.baidu!],
   },
 
   google: {
     displayName: 'dotSearch for Google',
     slug: 'google',
     iconFile: 'dotsearch-google.svg',
+    matches: [...GOOGLE_SEARCH_MATCHES],
     /*
-     * 列出常见地区入口，方便阅读与排查；真正的兜底是下面的 @include 正则。
-     * Google 的地区域名远不止这些，@match 无法用 `google.*` 通配
-     * （@match 不允许把 * 放在域名中间），所以必须补一条正则。
+     * 第一条是本引擎自己的地区域名兜底；
+     * 其余是联动登记（其它引擎的搜索页，只登记、不接管）。
      */
-    matches: [
-      '// @match        *://www.google.com/search*',
-      '// @match        *://www.google.com.hk/search*',
-      '// @match        *://www.google.co.jp/search*',
-      '// @match        *://www.google.co.uk/search*',
-      '// @match        *://www.google.com.tw/search*',
-      '// @match        *://www.google.com.sg/search*',
-      '// @match        *://www.google.de/search*',
-      '// @match        *://www.google.fr/search*',
-    ],
     includes: [
-      '// @include      /^https?:\\/\\/(?:www\\.)?google\\.[a-z]{2,3}(?:\\.[a-z]{2})?\\/search(?:[\\/?#]|$)/',
+      GOOGLE_SEARCH_INCLUDE,
+      PEER_INCLUDES.bing!,
+      PEER_INCLUDES.baidu!,
     ],
   },
 
@@ -124,17 +191,15 @@ export const ENGINE_BUILDS: Record<string, EngineBuild> = {
     displayName: 'dotSearch for Baidu',
     slug: 'baidu',
     iconFile: 'dotsearch-baidu.svg',
-    matches: [
-      '// @match        *://www.baidu.com/s*',
-      '// @match        *://baidu.com/s*',
-    ],
+    matches: [...BAIDU_SEARCH_MATCHES],
     /*
-     * 首页本身没有结果列表，注入它是为了在首次搜索走 AJAX 之前
-     * 拦截提交并强制整页跳到 /s。只匹配根路径 / index.html / 查询串，
-     * 不把脚本铺到百度的其它子页面。
+     * 第一条是百度首页的首搜拦截；其余是联动登记
+     * （其它引擎的搜索页，只登记、不接管）。
      */
     includes: [
-      '// @include      /^https?:\\/\\/(?:www\\.)?baidu\\.com\\/(?:[?#]|index\\.html(?:[?#]|$)|$)/',
+      ...BAIDU_HOME_INCLUDES,
+      PEER_INCLUDES.bing!,
+      PEER_INCLUDES.google!,
     ],
   },
 };

@@ -11,6 +11,7 @@ import { injectStyle, log } from './env.js';
 import { onUrlChange, waitForSelector } from './dom.js';
 import { detectEngine } from '../engines/index.js';
 import { ALL_FEATURES } from '../features/index.js';
+import { applySyncedConfig } from '../features/config-sync.js';
 import css from '../styles/base.css';
 
 /**
@@ -189,6 +190,18 @@ export class Runner {
     }
 
     const ctx: FeatureContext = { engine, query: engine.parseQuery(url) ?? '', url };
+
+    /*
+     * 采纳其它产物更新的「附加设置」。
+     *
+     * 位置有讲究：**必须等到这里**（结果容器已出现），而不能更早。
+     * 根源是三个产物在页面上依次注入，先跑的看不到后跑的；
+     * 等到 DOM 就绪时三家早已各自发布完毕，「最新的一份」才可信。
+     * 同时它又要**早于**下面任何一个功能读取配置 ——
+     * `stripToResults` 会读过滤规则与净化开关，
+     * `loadMore` 会读自动加载开关，错过了就得等下次刷新。
+     */
+    applySyncedConfig(engine.id);
 
     for (const feature of ALL_FEATURES) {
       if (!this.matchesEngine(feature, engine)) continue;

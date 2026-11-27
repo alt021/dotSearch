@@ -13,6 +13,8 @@
 // @match        *://cn.bing.com/search*
 // @match        *://www4.bing.com/search*
 // @match        *://*.bing.com/account/general*
+// @include      /^https?:\/\/(?:www\.)?google\.[a-z]{2,3}(?:\.[a-z]{2})?\/search(?:[\/?#]|$)/
+// @include      /^https?:\/\/(?:www\.)?baidu\.com\/s(?:[\/?#]|$)/
 // @grant        GM_addStyle
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -20,6 +22,7 @@
 // @run-at       document-start
 // @noframes
 // ==/UserScript==
+
 "use strict";
 (() => {
   // src/core/env.ts
@@ -285,7 +288,7 @@
   }
 
   // src/features/filter-store.ts
-  var STORAGE_KEY = "search-enhance:filter-rules", MULTI_LABEL_SUFFIXES = /* @__PURE__ */ new Set([
+  var STORAGE_KEY = "search-enhance:filter-rules", REVISION_KEY = "search-enhance:filter-rules-rev", MULTI_LABEL_SUFFIXES = /* @__PURE__ */ new Set([
     "dpdns.org",
     "us.kg",
     "qzz.io",
@@ -368,7 +371,7 @@
       domain && merged.set(domain, rule.action === "hide" ? "hide" : "badge");
     }
     let raw = JSON.stringify([...merged].map(([domain, action]) => ({ domain, action })));
-    writeShared(raw), writeLocal(raw);
+    writeShared(raw), writeLocal(raw), touchRevision(Date.now());
   }
   function matchRule(url, rules) {
     if (!url) return null;
@@ -386,9 +389,44 @@
       return "";
     }
   }
+  function readRevision() {
+    let read = (value) => {
+      let n = typeof value == "number" ? value : Number(value);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+    if (hasSharedStore())
+      try {
+        return read(GM_getValue(REVISION_KEY, null));
+      } catch {
+        return 0;
+      }
+    try {
+      return read(localStorage.getItem(REVISION_KEY));
+    } catch {
+      return 0;
+    }
+  }
+  function touchRevision(value) {
+    if (hasSharedStore())
+      try {
+        GM_setValue(REVISION_KEY, value);
+      } catch {
+      }
+    try {
+      localStorage.setItem(REVISION_KEY, String(value));
+    } catch {
+    }
+  }
+  function exportRules() {
+    return { raw: JSON.stringify(getRules()), updatedAt: readRevision() };
+  }
+  function importRules(raw, updatedAt) {
+    let incoming = parseRules(raw), next = JSON.stringify(incoming);
+    return JSON.stringify(getRules()) === next ? !1 : (writeShared(next), writeLocal(next), touchRevision(updatedAt), !0);
+  }
 
   // src/features/settings-store.ts
-  var STORAGE_KEY2 = "search-enhance:settings", DEFAULTS = {
+  var STORAGE_KEY2 = "search-enhance:settings", REVISION_KEY2 = "search-enhance:settings-rev", DEFAULTS = {
     privacy: !1,
     autoLoadMore: !1
   };
@@ -447,7 +485,7 @@
   }
   function setSetting(key, value) {
     let next = { ...getSettings(), [key]: value }, raw = JSON.stringify(next);
-    writeShared2(raw), writeLocal2(raw);
+    writeShared2(raw), writeLocal2(raw), touchRevision2(Date.now());
   }
   function isPrivacyEnabled() {
     return getSettings().privacy;
@@ -460,6 +498,43 @@
   }
   function setAutoLoadMoreEnabled(enabled) {
     setSetting("autoLoadMore", enabled);
+  }
+  function readRevision2() {
+    let read = (value) => {
+      let n = typeof value == "number" ? value : Number(value);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+    if (hasSharedStore2())
+      try {
+        return read(GM_getValue(REVISION_KEY2, null));
+      } catch {
+        return 0;
+      }
+    try {
+      return read(localStorage.getItem(REVISION_KEY2));
+    } catch {
+      return 0;
+    }
+  }
+  function touchRevision2(value) {
+    if (hasSharedStore2())
+      try {
+        GM_setValue(REVISION_KEY2, value);
+      } catch {
+      }
+    try {
+      localStorage.setItem(REVISION_KEY2, String(value));
+    } catch {
+    }
+  }
+  function exportSettings() {
+    return { raw: JSON.stringify(getSettings()), updatedAt: readRevision2() };
+  }
+  function importSettings(raw, updatedAt) {
+    let parsed = parse(raw);
+    if (Object.keys(parsed).length === 0) return !1;
+    let incoming = normalize(parsed), next = JSON.stringify(incoming);
+    return JSON.stringify(getSettings()) === next ? !1 : (writeShared2(next), writeLocal2(next), touchRevision2(updatedAt), !0);
   }
 
   // src/features/privacy.ts
@@ -862,6 +937,84 @@
     });
   }
 
+  // src/engines/ids.ts
+  var ENGINE_IDS = ["bing", "google", "baidu"];
+
+  // src/core/page-window.ts
+  function pageWindow() {
+    try {
+      if (typeof unsafeWindow < "u" && unsafeWindow) return unsafeWindow;
+    } catch {
+    }
+    return typeof window < "u" ? window : null;
+  }
+
+  // src/core/presence.ts
+  var STORE_KEY = "__dotSearchPresence__", PRESENCE_EVENT = "dotsearch:presence", ALLOWED_HOSTS = {
+    bing: /(^|\.)bing\.com$/i,
+    google: /^(?:www\.)?google\.[a-z]{2,3}(?:\.[a-z]{2})?$/i,
+    baidu: /(^|\.)baidu\.com$/i
+  };
+  function readStore(host) {
+    let raw = host[STORE_KEY];
+    return !raw || typeof raw != "object" || Array.isArray(raw) ? {} : raw;
+  }
+  function normalize2(id, raw) {
+    if (!raw || typeof raw != "object") return null;
+    let value = raw, name = typeof value.name == "string" ? value.name.trim() : "", origin = typeof value.origin == "string" ? value.origin : "", path = typeof value.path == "string" ? value.path : "", param = typeof value.param == "string" ? value.param : "";
+    if (!name || !origin || !path.startsWith("/") || !param || path.includes("?") || path.includes("#") || !/^[A-Za-z0-9_-]+$/.test(param)) return null;
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:" || parsed.pathname !== "/" || parsed.search || parsed.hash) return null;
+    let allowed = ALLOWED_HOSTS[id];
+    return !allowed || !allowed.test(parsed.hostname) ? null : { id, name, origin: parsed.origin, path, param };
+  }
+  function publishPresence(engine3) {
+    let host = pageWindow(), hostname = engine3.hostnames[0];
+    if (!host || !hostname) return;
+    let store = readStore(host);
+    store[engine3.id] = {
+      name: engine3.name,
+      origin: `https://${hostname}`,
+      path: engine3.searchForm.path,
+      param: engine3.searchForm.param
+    };
+    try {
+      host[STORE_KEY] = store;
+    } catch (err) {
+      log.info("联动登记失败：", err);
+    }
+    try {
+      host.dispatchEvent(new CustomEvent(PRESENCE_EVENT, { detail: engine3.id }));
+    } catch {
+    }
+  }
+  function getPeerEngines(currentId) {
+    let host = pageWindow();
+    if (!host) return [];
+    let store = readStore(host), peers = [];
+    for (let id of ENGINE_IDS) {
+      if (id === currentId) continue;
+      let peer = normalize2(id, store[id]);
+      peer && peers.push(peer);
+    }
+    return peers;
+  }
+  function switchUrl(peer, query) {
+    return `${peer.origin}${peer.path}?${peer.param}=${encodeURIComponent(query)}`;
+  }
+  function onPresenceChange(listener) {
+    let host = pageWindow();
+    if (!host) return () => {
+    };
+    let handler = () => listener();
+    return host.addEventListener(PRESENCE_EVENT, handler), () => host.removeEventListener(PRESENCE_EVENT, handler);
+  }
+
   // src/features/filter-panel.ts
   var FILTER_PANEL_CLASS = "se-filter-panel", ACTIONS = [
     { value: "badge", label: "加「已排除」标签" },
@@ -1126,7 +1279,7 @@
   }
 
   // src/features/tool-menu.ts
-  var MENU_BUTTON_CLASS = "se-menu-btn", SETTINGS_ENTRY_CLASS = "se-menu-settings", POPUP_ID = "se-menu-popup";
+  var MENU_BUTTON_CLASS = "se-menu-btn", SWITCH_BUTTON_CLASS = "se-switch-btn", SETTINGS_ENTRY_CLASS = "se-menu-settings", POPUP_ID = "se-menu-popup", SWITCH_POPUP_ID = "se-switch-popup", MENU_ITEM_CLASS = "se-menu-item";
   function collectEntries(engine3) {
     let entries = [], account = engine3.getAccountEntry?.();
     return account && entries.push(account), entries.push(...engine3.getExtraEntries?.() ?? []), entries;
@@ -1134,33 +1287,62 @@
   var cleanups = [], toolMenu = {
     id: "tool-menu",
     name: "页头菜单",
-    description: "在页头小标题行末提供该引擎的账户与站内功能入口。",
+    description: "在页头小标题行末提供切换引擎、账户与站内功能入口。",
     engines: "all",
     supports() {
       return !0;
     },
-    onNavigate({ engine: engine3 }) {
+    onNavigate({ engine: engine3, query }) {
       let slot = document.querySelector(`.${MENU_SLOT_CLASS}`);
       if (!slot) {
         log.warn("未找到菜单挂载点，页头菜单未挂载");
         return;
       }
       if (slot.querySelector(`.${MENU_BUTTON_CLASS}`)) return;
-      if (engine3.directSettingsMenu) {
-        slot.append(buildDirectSettingsButton(engine3)), cleanups = [], log.info("页头设置按钮已挂载");
-        return;
+      let off = [], switchItem = buildSwitchItem(engine3, query, off);
+      switchItem && slot.append(switchItem);
+      let menuItem = document.createElement("div");
+      if (menuItem.className = MENU_ITEM_CLASS, engine3.directSettingsMenu)
+        menuItem.append(buildDirectSettingsButton(engine3)), log.info("页头设置按钮已挂载");
+      else {
+        let { button: button2, popup } = buildMenu(engine3);
+        menuItem.append(button2, popup), wire(button2, popup, off), log.info("页头菜单已挂载");
       }
-      let { button: button2, popup } = buildMenu(engine3);
-      slot.append(button2, popup), cleanups = [], wire(button2, popup, cleanups), log.info("页头菜单已挂载");
+      slot.append(menuItem), off.push(
+        onPresenceChange(() => {
+          if (slot.querySelector(`.${SWITCH_BUTTON_CLASS}`)) return;
+          let late = buildSwitchItem(engine3, query, off);
+          late && slot.prepend(late);
+        })
+      ), cleanups = off;
     },
     dispose() {
       for (let off of cleanups) off();
-      cleanups = [], document.querySelector(`.${MENU_BUTTON_CLASS}`)?.remove(), document.getElementById(POPUP_ID)?.remove();
+      cleanups = [], document.querySelectorAll(`.${MENU_ITEM_CLASS}`).forEach((node) => node.remove()), document.querySelector(`.${MENU_BUTTON_CLASS}`)?.remove(), document.getElementById(POPUP_ID)?.remove(), document.getElementById(SWITCH_POPUP_ID)?.remove();
     }
   };
   function buildDirectSettingsButton(engine3) {
     let button2 = document.createElement("button");
     return button2.type = "button", button2.className = `${MENU_BUTTON_CLASS} se-menu-btn-settings`, button2.textContent = "菜单", button2.title = "附加设置", button2.setAttribute("aria-haspopup", "dialog"), button2.setAttribute("aria-label", "打开附加设置"), button2.addEventListener("click", () => openSettingsPanel({ engine: engine3 })), button2;
+  }
+  function buildSwitchItem(engine3, query, off) {
+    let peers = getPeerEngines(engine3.id);
+    if (peers.length === 0) return null;
+    let item = document.createElement("div");
+    item.className = MENU_ITEM_CLASS;
+    let button2 = document.createElement("button");
+    button2.type = "button", button2.className = `${MENU_BUTTON_CLASS} ${SWITCH_BUTTON_CLASS}`, button2.textContent = "切换", button2.title = "用其它搜索引擎搜索当前关键词", button2.setAttribute("aria-haspopup", "true"), button2.setAttribute("aria-expanded", "false"), button2.setAttribute("aria-controls", SWITCH_POPUP_ID);
+    let popup = document.createElement("div");
+    popup.className = "se-menu-popup", popup.id = SWITCH_POPUP_ID, popup.setAttribute("role", "menu"), popup.toggleAttribute("inert", !0);
+    let nav = document.createElement("nav");
+    nav.className = "se-menu-nav", nav.setAttribute("aria-label", "切换到其它搜索引擎");
+    for (let peer of peers) {
+      let link = document.createElement("a");
+      link.className = "se-menu-link", link.href = switchUrl(peer, query), link.setAttribute("role", "menuitem");
+      let label = document.createElement("span");
+      label.className = "se-menu-label", label.textContent = peer.name, link.appendChild(label), nav.appendChild(link);
+    }
+    return popup.appendChild(nav), item.append(button2, popup), wire(button2, popup, off), item;
   }
   function buildMenu(engine3) {
     let button2 = document.createElement("button");
@@ -1216,8 +1398,8 @@
   ], SETTLE_MS = 100, observer2 = null, timer = 0, engine2 = null, announced = !1;
   function setPagetualOptOut() {
     try {
-      let pageWindow = typeof unsafeWindow > "u" ? window : unsafeWindow;
-      pageWindow.initedPagetual = !0;
+      let pageWindow2 = typeof unsafeWindow > "u" ? window : unsafeWindow;
+      pageWindow2.initedPagetual = !0;
     } catch {
     }
   }
@@ -1342,6 +1524,115 @@
     loadMore,
     settingsCleanup
   ];
+
+  // src/core/sync-channel.ts
+  var STORE_KEY2 = "__dotSearchConfig__";
+  function readStore2(host) {
+    let raw = host[STORE_KEY2];
+    return !raw || typeof raw != "object" || Array.isArray(raw) ? {} : raw;
+  }
+  function normalizeEntry(raw) {
+    if (!raw || typeof raw != "object" || Array.isArray(raw)) return null;
+    let value = raw;
+    if (typeof value.raw != "string" || value.raw === "") return null;
+    let updatedAt = typeof value.updatedAt == "number" && Number.isFinite(value.updatedAt) ? value.updatedAt : 0;
+    return { raw: value.raw, updatedAt };
+  }
+  function engineOrder(id) {
+    let index = ENGINE_IDS.indexOf(id);
+    return index === -1 ? Number.MAX_SAFE_INTEGER : index;
+  }
+  function beats(a, b) {
+    return a.updatedAt !== b.updatedAt ? a.updatedAt > b.updatedAt : engineOrder(a.engineId) < engineOrder(b.engineId);
+  }
+  function publishConfig(engineId, topic, entry) {
+    let host = pageWindow();
+    if (host)
+      try {
+        let store = readStore2(host), slot = store[topic], next = slot && typeof slot == "object" && !Array.isArray(slot) ? { ...slot } : {};
+        next[engineId] = { raw: entry.raw, updatedAt: entry.updatedAt }, store[topic] = next, host[STORE_KEY2] = store;
+      } catch (err) {
+        log.info(`配置同步发布失败（${topic}）：`, err);
+      }
+  }
+  function readAllConfig(topic) {
+    let host = pageWindow();
+    if (!host) return [];
+    let slot = readStore2(host)[topic];
+    if (!slot || typeof slot != "object" || Array.isArray(slot)) return [];
+    let entries = [];
+    for (let [engineId, raw] of Object.entries(slot)) {
+      let entry = normalizeEntry(raw);
+      entry && entries.push({ ...entry, engineId });
+    }
+    return entries;
+  }
+
+  // src/features/config-sync.ts
+  var settingsCustomized = (raw) => {
+    try {
+      let value = JSON.parse(raw);
+      return value.privacy === !0 || value.autoLoadMore === !0;
+    } catch {
+      return !1;
+    }
+  }, rulesCustomized = (raw) => {
+    try {
+      let value = JSON.parse(raw);
+      return Array.isArray(value) && value.length > 0;
+    } catch {
+      return !1;
+    }
+  }, ADAPTERS = [
+    {
+      topic: "settings",
+      export: exportSettings,
+      import: importSettings,
+      isCustomized: settingsCustomized,
+      label: "附加设置"
+    },
+    {
+      topic: "rules",
+      export: exportRules,
+      import: importRules,
+      isCustomized: rulesCustomized,
+      label: "过滤规则"
+    }
+  ];
+  function pickFor(topic, candidates) {
+    let pool = candidates.some((c) => topic.isCustomized(c.raw)) && newestStamp(candidates) === 0 ? candidates.filter((c) => topic.isCustomized(c.raw)) : candidates, winner = null;
+    for (let candidate of pool)
+      (!winner || beats(candidate, winner)) && (winner = candidate);
+    return winner;
+  }
+  function newestStamp(candidates) {
+    return candidates.reduce((max, c) => c.updatedAt > max ? c.updatedAt : max, 0);
+  }
+  function publishAllConfig(engineId) {
+    for (let adapter of ADAPTERS)
+      try {
+        let entry = adapter.export();
+        publishConfig(engineId, adapter.topic, entry);
+      } catch (err) {
+        log.warn(`[配置同步] ${adapter.label}发布失败：`, err);
+      }
+  }
+  function applySyncedConfig(engineId) {
+    let applied = 0;
+    for (let adapter of ADAPTERS)
+      try {
+        let candidates = readAllConfig(adapter.topic);
+        if (candidates.length === 0) continue;
+        let winner = pickFor(adapter, candidates);
+        if (!winner || winner.engineId === engineId) continue;
+        adapter.import(winner.raw, winner.updatedAt) && (applied++, log.info(
+          `[配置同步] 已从「${winner.engineId}」采纳${adapter.label}（时间戳 ${winner.updatedAt}）`
+        ));
+      } catch (err) {
+        log.warn(`[配置同步] ${adapter.label}采纳失败：`, err);
+      }
+    return applied;
+  }
 
   // src/styles/base.css
   var base_default = `/**
@@ -1884,14 +2175,44 @@ body.se-stripped > header {
   /* 按基线对齐：菜单是文字标签，与小标题的字底对齐才不显歪 */
   align-items: baseline;
   justify-content: space-between;
+  /* 窄屏放不下时整簇按钮折到下一行，而不是把按钮压成竖排 */
+  flex-wrap: wrap;
   gap: 1rem;
   /* 与下方搜索框的间距统一在这里设置 */
   margin-bottom: 1.75rem;
 }
 
-/* 挂载点：同时作为弹出层的定位参照 */
+/*
+ * 挂载点：一行内并排放「切换」与「菜单」。
+ *
+ * 用**块级容器 + 行内块按钮**，与拆分前「只有一个按钮」的结构一致：
+ * 宽度由文字内容决定，不依赖 flex 的宽度分配，
+ * 窄屏下也不会把两个汉字挤成上下两行。
+ * 两个条目由脚本追加，元素之间没有空白文本节点，天然不留间隙。
+ *
+ * \`flex: none\` 针对外层 \`.se-brand-row\`（flex 容器）：不允许收缩。
+ */
 .se-menu-slot {
+  display: block;
+  flex: none;
+}
+
+/*
+ * 单个控件（按钮 + 它的 popup）。
+ *
+ * popup 用 position: absolute 贴在自己的按钮下方，
+ * 因此定位参照必须是这一层而不是整个挂载点 ——
+ * 否则两个面板会一起从最右侧弹出，切换面板跑到菜单按钮那里去。
+ */
+.se-menu-item {
   position: relative;
+  display: inline-block;
+  vertical-align: baseline;
+}
+
+/* 两个条目之间的间距；行内块相邻时不会有空白，只能靠外边距 */
+.se-menu-item + .se-menu-item {
+  margin-left: 1.25rem;
 }
 
 /* ---- 触发按钮 ---- */
@@ -1902,6 +2223,8 @@ body.se-stripped > header {
  * 视觉上像是那一行的自然延续，而不是外挂的控件。
  */
 .se-menu-btn {
+  /* 中文按钮保持单行：窄屏或字体回退时不把「切换」拆成上下两行 */
+  white-space: nowrap;
   padding: 0;
   font: inherit;
   font-size: 0.75rem;
@@ -2748,6 +3071,7 @@ body.se-stripped > header {
         return;
       }
       let ctx = { engine: engine3, query: engine3.parseQuery(url) ?? "", url };
+      applySyncedConfig(engine3.id);
       for (let feature of ALL_FEATURES)
         this.matchesEngine(feature, engine3) && await this.runFeature(feature, ctx);
     }
@@ -2779,10 +3103,11 @@ body.se-stripped > header {
   var targetId = "bing", targetEngine = activeEngines.find((e) => e.id === targetId);
   if (!targetEngine)
     log.warn(`本产物面向的引擎「${targetId}」未注册，脚本不启动。`);
-  else if (!targetEngine.onHomePage?.(new URL(location.href))) {
-    targetEngine.pagination && setPagetualOptOut();
-    let runner = new Runner(), forced = globalThis.__SE_FORCE_ENGINE__, forceEngine = forced ? activeEngines.find((e) => e.id === forced) ?? void 0 : void 0;
-    runner.start({ target: targetEngine, force: forceEngine }).catch(
+  else {
+    let initialUrl = new URL(location.href);
+    publishPresence(targetEngine), publishAllConfig(targetEngine.id);
+    let forced = globalThis.__SE_FORCE_ENGINE__, forceEngine = forced ? activeEngines.find((e) => e.id === forced) ?? void 0 : void 0, ownsPage = !!forceEngine || targetEngine.isSearchPage(initialUrl) || !!targetEngine.isSettingsPage?.(initialUrl);
+    targetEngine.onHomePage?.(initialUrl) || (ownsPage ? (targetEngine.pagination && setPagetualOptOut(), new Runner().start({ target: targetEngine, force: forceEngine }).catch(
       (err) => log.error("脚本启动失败：", err)
     ), forceEngine && (globalThis.__SE_TEST_HOOK__ = {
       /*
@@ -2801,6 +3126,6 @@ body.se-stripped > header {
           url: new URL("https://www.bing.com/account/general")
         });
       }
-    });
+    })) : log.info(`${targetEngine.name} 版本不接管当前页面，仅登记联动信息。`));
   }
 })();

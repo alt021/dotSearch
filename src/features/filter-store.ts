@@ -50,6 +50,15 @@ export interface FilterRule {
 const STORAGE_KEY = 'search-enhance:filter-rules';
 
 /**
+ * 「这份规则最后一次被用户改动」的时间戳，单独一个键。
+ *
+ * 与 `settings-store.ts` 的 `REVISION_KEY` 是同一套做法：
+ * `STORAGE_KEY` 里那份 JSON 是**裸数组**（测试与排障都直接读它），
+ * 多包一层或塞字段都会破坏既有格式，因此元数据另存。
+ */
+const REVISION_KEY = 'search-enhance:filter-rules-rev';
+
+/**
  * 需要保留三段主机的「多段后缀」。
  *
  * 这些后缀本身由两段组成（如 dpdns.org、us.kg），
@@ -250,6 +259,7 @@ export function setRules(rules: FilterRule[]): void {
    */
   writeShared(raw);
   writeLocal(raw);
+  touchRevision(Date.now());
 }
 
 /**
@@ -292,4 +302,92 @@ export function hostOf(url: string): string {
 /** 供设置面板与调试查看，当前是否已有任何规则 */
 export function hasRules(): boolean {
   return getRules().length > 0;
+}
+
+/* -------------------------------------------------------------------------
+ * 时间戳：只由「用户改动」推进
+ * ---------------------------------------------------------------------- */
+
+/**
+ * 读本脚本这份规则的时间戳；从未写过时返回 0（表示最旧）。
+ *
+ * ⚠️ **共享存储可用时它就是唯一来源，不再看 localStorage** ——
+ * localStorage 按源共享，三个产物会读到同一个值，时间戳失去区分度。
+ * 理由详见 `settings-store.ts` 的同名函数。
+ */
+function readRevision(): number {
+  const read = (value: unknown): number => {
+    const n = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+
+  if (hasSharedStore()) {
+    try {
+      return read(GM_getValue<unknown>(REVISION_KEY, null));
+    } catch {
+      return 0;
+    }
+  }
+  try {
+    return read(localStorage.getItem(REVISION_KEY));
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 写入时间戳。
+ *
+ * 只由 `setRules`（用户真的改了规则）调用。
+ * **导入对家规则时绝不能调它**，否则三家会在每次进页时互相加盖，
+ * 永远收敛不到同一个状态。
+ */
+function touchRevision(value: number): void {
+  if (hasSharedStore()) {
+    try {
+      GM_setValue(REVISION_KEY, value);
+    } catch {
+      /* 忽略：写不进只影响同步顺位，不影响本机规则 */
+    }
+  }
+  try {
+    localStorage.setItem(REVISION_KEY, String(value));
+  } catch {
+    /* 隐私模式等场景可能不可写 */
+  }
+}
+
+/* -------------------------------------------------------------------------
+ * 跨脚本互通：原样导出 / 原样导入
+ * ---------------------------------------------------------------------- */
+
+/**
+ * 导出当前规则，供 `features/config-sync.ts` 发布到窗口通道。
+ *
+ * 导出规范化后的结果（`getRules` 已经做过一次重放规范化，
+ * 顺带合并去重），脏数据不跟着同步出去。
+ */
+export function exportRules(): { raw: string; updatedAt: number } {
+  return { raw: JSON.stringify(getRules()), updatedAt: readRevision() };
+}
+
+/**
+ * 导入对家的规则，写进本脚本存储，并把时间戳一并带过来。
+ *
+ * 时间戳用对家那份的值而不是 `Date.now()` —— 这是收敛的关键，
+ * 理由见 `settings-store.ts` 的 `importSettings`。
+ *
+ * @param updatedAt 对家那份的时间戳
+ * @returns 是否真的写入了（内容一致时跳过，省一次无谓写盘）
+ */
+export function importRules(raw: string, updatedAt: number): boolean {
+  const incoming = parseRules(raw);
+  const next = JSON.stringify(incoming);
+  const current = JSON.stringify(getRules());
+  if (current === next) return false;
+
+  writeShared(next);
+  writeLocal(next);
+  touchRevision(updatedAt);
+  return true;
 }

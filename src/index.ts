@@ -10,10 +10,12 @@
  */
 import { log } from './core/env.js';
 import { Runner } from './core/runner.js';
+import { publishPresence } from './core/presence.js';
 import type { EngineAdapter } from './types/engine.js';
 import { activeEngines } from './engines/index.js';
 import { settingsCleanup } from './features/settings-cleanup.js';
 import { setPagetualOptOut } from './features/pagetual-guard.js';
+import { publishAllConfig } from './features/config-sync.js';
 
 /**
  * 目标引擎，构建时由 esbuild 的 define 注入。
@@ -56,18 +58,28 @@ const targetEngine: EngineAdapter | undefined = activeEngines.find((e) => e.id =
 
 if (!targetEngine) {
   log.warn(`本产物面向的引擎「${targetId}」未注册，脚本不启动。`);
-} else if (!targetEngine.onHomePage?.(new URL(location.href))) {
-  /*
-   * 抢在东方永页机初始化之前置位它的单例标记。
-   *
-   * 永页机顶层执行后会排一个约 300ms 的初始化任务；本脚本是
-   * document-start，在 Runner 启动（要等 DOM）之前完成这一步，
-   * 它检查到标记就会直接退出。只对本脚本自己接管拼页的引擎做 ——
-   * 其它引擎把永页机赶走就没人翻页了。
-   */
-  if (targetEngine.pagination) setPagetualOptOut();
+} else {
+  const initialUrl = new URL(location.href);
 
-  const runner = new Runner();
+  /*
+   * 联动登记：**先登记，再判断是否接管本页**。
+   *
+   * 产物会被同伴的搜索页匹配到（见 meta.ts 的 PEER_INCLUDES），
+   * 在那里它唯一的任务就是这一步 —— 让那个页面的主人看见
+   * 「本引擎的脚本也装着」。因此不能把登记放到「确认接管之后」。
+   */
+  publishPresence(targetEngine);
+
+  /*
+   * 附加设置同步：**先发布自己的配置，再判断是否接管本页**。
+   *
+   * 与联动登记同理 —— 产物会被同伴的搜索页匹配到（见 meta.ts 的
+   * PEER_INCLUDES），在那里它虽然不接管页面，却必须把自己的
+   * 「附加设置」带过去，否则那些配置就只能在装它的那一家的
+   * 搜索页上被看见。采纳（`applySyncedConfig`）不在这里做：
+   * 此刻对家可能还没发布，等到 Runner 拿到结果容器之后再采纳。
+   */
+  publishAllConfig(targetEngine.id);
 
   /**
    * 测试钩子。
@@ -82,45 +94,78 @@ if (!targetEngine) {
     ? (activeEngines.find((e) => e.id === forced) ?? undefined)
     : undefined;
 
-  runner.start({ target: targetEngine, force: forceEngine }).catch((err) =>
-    log.error('脚本启动失败：', err),
-  );
-
-  /*
-   * 测试钩子：仅在强制模式与必应产物下暴露，正常使用时不挂任何全局。
+  /**
+   * 本页是否归本产物管：搜索结果页、设置页，或测试强制指定。
    *
-   * 设置页清理是必应专有能力；Google 版没有设置页折叠，
-   * `verify-settings` 也只驱动 Bing 产物。这里用构建期常量包裹，
-   * 让 Google 产物里连这段测试代码都不出现。
-   *
-   * 存在的理由：设置页清理靠 hostname 判定「这是不是我的页面」，
-   * 而验证脚本跑在 127.0.0.1 上，该判定会（正确地）返回 false，
-   * 于是功能根本不会执行 —— 那样就测不到折叠逻辑。
-   *
-   * 让测试直接驱动这个功能，比在测试里伪造 location.hostname 干净：
-   * 后者改的是被测量本身，前者只是换了个调用入口，
-   * 被测的折叠代码仍是产物里的真实实现。
+   * 同伴的搜索页也会被注入（联动登记用），但那里既不是本引擎的
+   * 搜索页也不是设置页 —— 登记完就走，不碰页面。
    */
-  if (__SE_TARGET_ENGINE__ === 'bing') {
-    if (forceEngine) {
-      (globalThis as Record<string, unknown>).__SE_TEST_HOOK__ = {
-        /*
-         * 测试钩子。传入一个「看起来像真实设置页」的 URL。
-         *
-         * 为什么要伪造 URL 而不是直接用 location.href：
-         * 设置页清理会先问引擎「这是不是我的设置页」，而测试跑在
-         * 127.0.0.1 上必然为 false。测试要验的是**折叠逻辑**，
-         * 不是 hostname 判定（那条由纯函数单测覆盖），
-         * 因此这里给一个 bing 域名即可，被测代码路径完全不变。
-         */
-        runSettingsCleanup: (): void => {
-          void settingsCleanup.onNavigate({
-            engine: targetEngine,
-            query: '',
-            url: new URL('https://www.bing.com/account/general'),
-          });
-        },
-      };
+  const ownsPage =
+    Boolean(forceEngine) ||
+    targetEngine.isSearchPage(initialUrl) ||
+    Boolean(targetEngine.isSettingsPage?.(initialUrl));
+
+  if (targetEngine.onHomePage?.(initialUrl)) {
+    /*
+     * 首页已被适配器接管（百度首搜的整页跳转）。
+     * 那里没有结果页，联动登记也不会有人读，到此为止。
+     */
+  } else if (!ownsPage) {
+    log.info(`${targetEngine.name} 版本不接管当前页面，仅登记联动信息。`);
+  } else {
+    /*
+     * 抢在东方永页机初始化之前置位它的单例标记。
+     *
+     * 永页机顶层执行后会排一个约 300ms 的初始化任务；本脚本是
+     * document-start，在 Runner 启动（要等 DOM）之前完成这一步，
+     * 它检查到标记就会直接退出。只对本脚本自己接管拼页的引擎做 ——
+     * 其它引擎把永页机赶走就没人翻页了。
+     *
+     * 必须放在 ownsPage 分支内：同伴页面上置位会误伤那个引擎的翻页。
+     */
+    if (targetEngine.pagination) setPagetualOptOut();
+
+    const runner = new Runner();
+    runner.start({ target: targetEngine, force: forceEngine }).catch((err) =>
+      log.error('脚本启动失败：', err),
+    );
+
+    /*
+     * 测试钩子：仅在强制模式与必应产物下暴露，正常使用时不挂任何全局。
+     *
+     * 设置页清理是必应专有能力；Google 版没有设置页折叠，
+     * `verify-settings` 也只驱动 Bing 产物。这里用构建期常量包裹，
+     * 让 Google 产物里连这段测试代码都不出现。
+     *
+     * 存在的理由：设置页清理靠 hostname 判定「这是不是我的页面」，
+     * 而验证脚本跑在 127.0.0.1 上，该判定会（正确地）返回 false，
+     * 于是功能根本不会执行 —— 那样就测不到折叠逻辑。
+     *
+     * 让测试直接驱动这个功能，比在测试里伪造 location.hostname 干净：
+     * 后者改的是被测量本身，前者只是换了个调用入口，
+     * 被测的折叠代码仍是产物里的真实实现。
+     */
+    if (__SE_TARGET_ENGINE__ === 'bing') {
+      if (forceEngine) {
+        (globalThis as Record<string, unknown>).__SE_TEST_HOOK__ = {
+          /*
+           * 测试钩子。传入一个「看起来像真实设置页」的 URL。
+           *
+           * 为什么要伪造 URL 而不是直接用 location.href：
+           * 设置页清理会先问引擎「这是不是我的设置页」，而测试跑在
+           * 127.0.0.1 上必然为 false。测试要验的是**折叠逻辑**，
+           * 不是 hostname 判定（那条由纯函数单测覆盖），
+           * 因此这里给一个 bing 域名即可，被测代码路径完全不变。
+           */
+          runSettingsCleanup: (): void => {
+            void settingsCleanup.onNavigate({
+              engine: targetEngine,
+              query: '',
+              url: new URL('https://www.bing.com/account/general'),
+            });
+          },
+        };
+      }
     }
   }
 }
