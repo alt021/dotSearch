@@ -38,6 +38,19 @@ const STORAGE_KEY = 'search-enhance:settings';
  */
 const REVISION_KEY = 'search-enhance:settings-rev';
 
+/**
+ * 「快捷切换」开关变化时派发的事件名。
+ *
+ * 为什么用事件而不是让设置面板直接调 `tool-menu` 的函数：
+ * 那会形成 `tool-menu → settings-panel → tool-menu` 的循环依赖。
+ * 今日 ebuild 能把它折成同作用域的函数声明、跑起来没问题，
+ * 但这种依赖方向本身是错的 —— 设置面板不该反过来依赖页头菜单。
+ * 事件把两者解耦：面板只说「这个开关变了」，谁关心谁自己听。
+ *
+ * 与 `core/presence.ts` 的 `PRESENCE_EVENT` 是同一套做法。
+ */
+export const QUICK_SWITCH_EVENT = 'dotsearch:quickswitch';
+
 /** 设置项的形状。新增开关时在这里加字段并给默认值 */
 export interface Settings {
   /**
@@ -60,12 +73,26 @@ export interface Settings {
    * 不再需要逐次点击。单次检索的总量上限由加载更多模块统一控制。
    */
   autoLoadMore: boolean;
+
+  /**
+   * 快捷切换。
+   *
+   * 关闭后页头的「切换」按钮不再出现 —— 只隐藏这一个入口，
+   * 产物联动本身（登记、检测）照常进行，其余行为一律不变。
+   *
+   * 默认**开启**：这一条与其余开关相反。其余开关出厂关闭是为了
+   * 「升级后不突然改变用户看到的页面」；而「切换」在加上本开关之前
+   * 就一直显示着，若默认关闭，等于升级后把已存在的东西拿走。
+   * 因此默认值取 true，保持既有行为不变。
+   */
+  quickSwitch: boolean;
 }
 
-/** 出厂默认值：全部关闭，避免升级后突然改变用户看到的页面 */
+/** 出厂默认值。注意 `quickSwitch` 是唯一默认为 true 的项，理由见其注释 */
 const DEFAULTS: Settings = {
   privacy: false,
   autoLoadMore: false,
+  quickSwitch: true,
 };
 
 /** 共享存储（脚本级、跨源）是否可用 */
@@ -127,6 +154,8 @@ function normalize(raw: Partial<Settings>): Settings {
     privacy: typeof raw.privacy === 'boolean' ? raw.privacy : DEFAULTS.privacy,
     autoLoadMore:
       typeof raw.autoLoadMore === 'boolean' ? raw.autoLoadMore : DEFAULTS.autoLoadMore,
+    quickSwitch:
+      typeof raw.quickSwitch === 'boolean' ? raw.quickSwitch : DEFAULTS.quickSwitch,
   };
 }
 
@@ -180,6 +209,22 @@ export function isAutoLoadMoreEnabled(): boolean {
 /** 开关「自动加载更多结果」 */
 export function setAutoLoadMoreEnabled(enabled: boolean): void {
   setSetting('autoLoadMore', enabled);
+}
+
+/** 是否显示页头的「切换」入口 */
+export function isQuickSwitchEnabled(): boolean {
+  return getSettings().quickSwitch;
+}
+
+/** 开关「快捷切换」（只影响「切换」入口是否显示，不改变联动本身） */
+export function setQuickSwitchEnabled(enabled: boolean): void {
+  setSetting('quickSwitch', enabled);
+  // 通知页头菜单即时增删「切换」入口（两者经事件解耦，见 QUICK_SWITCH_EVENT）
+  try {
+    document.dispatchEvent(new CustomEvent(QUICK_SWITCH_EVENT, { detail: enabled }));
+  } catch {
+    /* 事件派发失败不影响设置本身；下次进页仍会按新值渲染 */
+  }
 }
 
 /* -------------------------------------------------------------------------

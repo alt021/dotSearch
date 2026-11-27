@@ -191,7 +191,12 @@ const settingsOf = (v, engine) => {
   if (!raw) return null;
   try {
     const p = JSON.parse(raw);
-    return { privacy: p.privacy === true, autoLoadMore: p.autoLoadMore === true };
+    return {
+      privacy: p.privacy === true,
+      autoLoadMore: p.autoLoadMore === true,
+      // 缺省视为出厂默认 true（与 settings-store 的 DEFAULTS 保持一致）
+      quickSwitch: p.quickSwitch !== false,
+    };
   } catch {
     return null;
   }
@@ -212,12 +217,13 @@ const sameSettings = (v, a, b) =>
   JSON.stringify(settingsOf(v, a)) === JSON.stringify(settingsOf(v, b));
 const sameRules = (v, a, b) => rulesOf(v, a) === rulesOf(v, b);
 
-const seed = ({ privacy, autoLoadMore, rules, rev, rulesRev }) => {
+const seed = ({ privacy, autoLoadMore, quickSwitch, rules, rev, rulesRev }) => {
   const s = {};
-  if (privacy !== undefined || autoLoadMore !== undefined) {
+  if (privacy !== undefined || autoLoadMore !== undefined || quickSwitch !== undefined) {
     s['search-enhance:settings'] = JSON.stringify({
       privacy: Boolean(privacy),
       autoLoadMore: Boolean(autoLoadMore),
+      quickSwitch: quickSwitch !== false,
     });
   }
   if (rev !== undefined) s['search-enhance:settings-rev'] = rev;
@@ -234,7 +240,7 @@ const log3 = (v, label) => {
   );
 };
 
-const WANT = { privacy: true, autoLoadMore: true };
+const WANT = { privacy: true, autoLoadMore: true, quickSwitch: true };
 const WANT_RULES = 'csdn.net:hide';
 
 /* ================================================================== */
@@ -280,7 +286,8 @@ vault = {
 await visit({ owner: 'bing' });
 check(
   'Bing 采纳了时间戳最新的百度那份',
-  JSON.stringify(settingsOf(vault, 'bing')) === JSON.stringify({ privacy: false, autoLoadMore: true }) &&
+  JSON.stringify(settingsOf(vault, 'bing')) ===
+    JSON.stringify({ privacy: false, autoLoadMore: true, quickSwitch: true }) &&
     rulesOf(vault, 'bing') === 'zhihu.com:badge',
   `${JSON.stringify(settingsOf(vault, 'bing'))}/${rulesOf(vault, 'bing')}`,
 );
@@ -308,6 +315,26 @@ check(
   '默认值没有盖掉改过的配置',
   JSON.stringify(settingsOf(vault, 'bing')) === JSON.stringify(WANT) && rulesOf(vault, 'bing') === WANT_RULES,
   `${JSON.stringify(settingsOf(vault, 'bing'))}/${rulesOf(vault, 'bing')}`,
+);
+
+/*
+ * 同一场景，但「改过的」那家**只关了快捷切换**（其余都是默认值）。
+ * quickSwitch 的默认是 true，用户的 false 是明确的改动；
+ * 若 isCustomized 漏掉这一条，这份设置会被当成"没动过"而被默认值盖掉，
+ * 表现就是升级后「切换」入口又冒出来了。
+ */
+console.log('  ---- 只关了「快捷切换」也算改过 ----');
+vault = {
+  bing: seed({ privacy: false, autoLoadMore: false, quickSwitch: true, rules: [] }),
+  google: seed({ privacy: false, autoLoadMore: false, quickSwitch: false, rules: [] }),
+  baidu: seed({ privacy: false, autoLoadMore: false, quickSwitch: true, rules: [] }),
+};
+await visit({ owner: 'bing' });
+log3(vault, '访问 Bing 后');
+check(
+  '只关快捷切换的那份被采纳（quickSwitch=false）',
+  settingsOf(vault, 'bing')?.quickSwitch === false,
+  JSON.stringify(settingsOf(vault, 'bing')),
 );
 
 console.log('\n=== 5. 只装一个产物时配置原样保留 ===');
@@ -338,7 +365,7 @@ await page.waitForTimeout(1500);
 check(
   '单产物时配置原样保留',
   JSON.stringify(JSON.parse(solo['search-enhance:settings'] ?? 'null')) ===
-    JSON.stringify({ privacy: true, autoLoadMore: false }) &&
+    JSON.stringify({ privacy: true, autoLoadMore: false, quickSwitch: true }) &&
     (solo['search-enhance:filter-rules'] ?? '').includes('example.com'),
   solo['search-enhance:settings'],
 );

@@ -65,11 +65,22 @@ interface TopicAdapter {
   label: string;
 }
 
-/** 设置「被改动过」的判据：任何一项不是出厂默认 */
+/**
+ * 设置「被改动过」的判据：任何一项与出厂默认不同。
+ *
+ * 注意 `quickSwitch` 的默认值是 **true**（其余是 false），
+ * 因此判断方向相反：它等于 false 才算「改过」。
+ * 漏掉这一条会让「只关了快捷切换」的那份设置被当成未改动，
+ * 升级场景下被别家的默认值盖掉。
+ */
 const settingsCustomized = (raw: string): boolean => {
   try {
     const value = JSON.parse(raw) as Partial<Settings>;
-    return value.privacy === true || value.autoLoadMore === true;
+    return (
+      value.privacy === true ||
+      value.autoLoadMore === true ||
+      value.quickSwitch === false
+    );
   } catch {
     return false;
   }

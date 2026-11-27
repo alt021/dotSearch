@@ -354,6 +354,7 @@ if (rewrote) {
       hasFilter: Boolean(panel?.querySelector('.se-settings-goto')),
       hasAutoMore: Boolean(panel?.querySelector('.se-auto-more-toggle')),
       hasPrivacy: Boolean(panel?.querySelector('.se-privacy-toggle')),
+      hasQuickSwitch: Boolean(panel?.querySelector('.se-quick-switch-toggle')),
       rows: panel ? [...panel.querySelectorAll('.se-settings-label')].map((el) => el.textContent) : [],
     };
   });
@@ -361,9 +362,10 @@ if (rewrote) {
   check('含结果过滤入口', settings.hasFilter);
   check('含自动加载更多开关', settings.hasAutoMore);
   check('含净化链接开关', settings.hasPrivacy);
+  check('含快捷切换开关', settings.hasQuickSwitch);
   check(
-    '附加设置保留全部三项',
-    settings.rows.join('|') === '结果过滤设置|自动加载更多结果|净化链接',
+    '附加设置保留全部四项',
+    settings.rows.join('|') === '结果过滤设置|自动加载更多结果|净化链接|快捷切换',
     settings.rows.join('|'),
   );
 

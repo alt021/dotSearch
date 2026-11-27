@@ -30,6 +30,7 @@ import type { Feature } from '../types/feature.js';
 import type { EngineAdapter, MenuEntry } from '../types/engine.js';
 import { log } from '../core/env.js';
 import { getPeerEngines, onPresenceChange, switchUrl } from '../core/presence.js';
+import { isQuickSwitchEnabled, QUICK_SWITCH_EVENT } from './settings-store.js';
 import { MENU_SLOT_CLASS } from './strip-to-results.js';
 import { openSettingsPanel } from './settings-panel.js';
 
@@ -93,6 +94,54 @@ function collectEntries(engine: EngineAdapter): MenuEntry[] {
 /** 当前挂载的清理函数 */
 let cleanups: Array<() => void> = [];
 
+/**
+ * 页头挂载点与「切换」入口的状态，供设置面板改动开关后即时响应。
+ *
+ * 关闭「快捷切换」时只移除这一个入口；**不能**连带清掉菜单的监听器，
+ * 所以「切换」用自己独立的一组清理函数，与菜单那份分开存。
+ */
+let mountedSlot: HTMLElement | null = null;
+let switchItemEl: HTMLElement | null = null;
+let switchCleanups: Array<() => void> = [];
+/** 最近一次渲染用的上下文，供重新挂载「切换」时使用 */
+let lastEngine: EngineAdapter | null = null;
+let lastQuery = '';
+
+/**
+ * 按当前设置同步「切换」入口的显隐。
+ *
+ * 打开时若页面上确实有别的产物就补建；关闭时把入口连同它自己
+ * 注册的 document 级监听器一起撤掉（只 remove 节点会留下悬空监听器）。
+ *
+ * 由 `QUICK_SWITCH_EVENT` 触发（见 `settings-store.setQuickSwitchEnabled`），
+ * 让开关变化**当场生效**，不必让用户自己意识到"要刷新一次"。
+ * 两者经事件解耦，避免 settings-panel 反向依赖本模块。
+ */
+function syncQuickSwitchEntry(): void {
+  const slot = mountedSlot;
+  if (!slot || !lastEngine) return;
+
+  const enabled = isQuickSwitchEnabled();
+
+  if (!enabled) {
+    // 关闭：撤掉入口与它自己的监听器，其余页头元素一概不动
+    for (const off of switchCleanups) off();
+    switchCleanups = [];
+    switchItemEl?.remove();
+    switchItemEl = null;
+    return;
+  }
+
+  // 开启：已经在了就不重复建（幂等）
+  if (switchItemEl?.isConnected) return;
+  const off: Array<() => void> = [];
+  const item = buildSwitchItem(lastEngine, lastQuery, off);
+  if (!item) return;
+  switchItemEl = item;
+  switchCleanups = off;
+  slot.prepend(item);
+}
+
 export const toolMenu: Feature = {
   id: 'tool-menu',
   name: '页头菜单',
@@ -115,13 +164,30 @@ export const toolMenu: Feature = {
 
     const off: Array<() => void> = [];
 
+    // 供「快捷切换」开关在本次会话里动态增删「切换」入口
+    mountedSlot = slot;
+    lastEngine = engine;
+    lastQuery = query;
+
     /*
      * 「切换」在「菜单」左侧。
      * 只有本页出现了别的产物时才建，只有自己一个版本时这里什么都不加 ——
      * 菜单里也不会凭空多出一个点了没反应的入口。
+     *
+     * 另外还受「快捷切换」开关控制（见 settings-store 的 quickSwitch）：
+     * 关闭后不建这个入口，但**联动本身照常进行**（登记与检测都不受影响），
+     * 因此这里只是不渲染，不是把产物联动关掉。
+     * 监听器单独存一份，关开关时才能只撤掉它而保留菜单的。
      */
-    const switchItem = buildSwitchItem(engine, query, off);
-    if (switchItem) slot.append(switchItem);
+    const switchOff: Array<() => void> = [];
+    const switchItem = isQuickSwitchEnabled()
+      ? buildSwitchItem(engine, query, switchOff)
+      : null;
+    if (switchItem) {
+      switchItemEl = switchItem;
+      switchCleanups = switchOff;
+      slot.append(switchItem);
+    }
 
     /*
      * 百度版没有账户 / Rewards / 搜索设置等条目，
@@ -148,14 +214,30 @@ export const toolMenu: Feature = {
     /*
      * 同伴产物可能比本脚本晚注入（执行顺序不保证）。
      * 那时页头已经建好，收到登记事件后再补一个切换按钮。
+     *
+     * 「快捷切换」关闭时不补建 —— 监听器本身仍挂着（开销可忽略），
+     * 但用户若在会话中途重新打开开关，下方同步监听会立即补上。
      */
     off.push(
       onPresenceChange(() => {
+        if (!isQuickSwitchEnabled()) return;
         if (slot.querySelector(`.${SWITCH_BUTTON_CLASS}`)) return;
-        const late = buildSwitchItem(engine, query, off);
-        if (late) slot.prepend(late);
+        const lateOff: Array<() => void> = [];
+        const late = buildSwitchItem(engine, query, lateOff);
+        if (!late) return;
+        switchItemEl = late;
+        switchCleanups = lateOff;
+        slot.prepend(late);
       }),
     );
+
+    /*
+     * 「快捷切换」开关变化时即时增删入口。
+     * 与上面的成本一样可以忽略；用事件而非直接调用，见 settings-store 的说明。
+     */
+    const onQuickSwitchChange = (): void => syncQuickSwitchEntry();
+    document.addEventListener(QUICK_SWITCH_EVENT, onQuickSwitchChange);
+    off.push(() => document.removeEventListener(QUICK_SWITCH_EVENT, onQuickSwitchChange));
 
     cleanups = off;
   },
@@ -163,6 +245,12 @@ export const toolMenu: Feature = {
   dispose() {
     for (const off of cleanups) off();
     cleanups = [];
+    for (const off of switchCleanups) off();
+    switchCleanups = [];
+    switchItemEl = null;
+    mountedSlot = null;
+    lastEngine = null;
+    lastQuery = '';
     /*
      * 只清掉自己插入的节点，页头其余部分保持不动。
      * 按钮与 popup 都在包裹层里，整层移除即可。

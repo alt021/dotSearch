@@ -105,6 +105,7 @@ const features = [
   ['附加设置弹窗', 'se-settings-panel'],
   ['自动加载更多设置', 'se-auto-more-toggle'],
   ['净化链接开关', 'se-privacy-toggle'],
+  ['快捷切换开关', 'se-quick-switch-toggle'],
   ['净化：URL 白名单', 'sanitizeSearchUrl'],
   ['净化：地址栏改写', 'cleanAddressBar'],
   ['永页机停用', 'initedPagetual'],

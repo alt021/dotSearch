@@ -2237,6 +2237,9 @@ const settingsOk =
   settingsOpened.rowLabels?.[0] === '结果过滤设置' &&
   settingsOpened.rowLabels?.[1] === '自动加载更多结果' &&
   settingsOpened.rowLabels?.[2] === '净化链接' &&
+  // 「快捷切换」只控制页头入口显隐，排在最后；其行为由 verify:switch 覆盖
+  settingsOpened.rowLabels?.[3] === '快捷切换' &&
+  settingsOpened.rowLabels?.length === 4 &&
   settingsOpened.hasGoto &&
   settingsOpened.hasToggle &&
   settingsOpened.toggleRole === 'switch' &&

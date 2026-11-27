@@ -21,7 +21,12 @@
 import { log } from '../core/env.js';
 import { ROOT_ID, rerenderResults } from './strip-to-results.js';
 import { openFilterPanel } from './filter-panel.js';
-import { getSettings, setPrivacyEnabled, setAutoLoadMoreEnabled } from './settings-store.js';
+import {
+  getSettings,
+  setPrivacyEnabled,
+  setAutoLoadMoreEnabled,
+  setQuickSwitchEnabled,
+} from './settings-store.js';
 import { cleanAddressBar } from './privacy.js';
 import { refreshAutoLoad } from './load-more.js';
 import type { EngineAdapter } from '../types/engine.js';
@@ -37,6 +42,9 @@ export const PRIVACY_TOGGLE_CLASS = 'se-privacy-toggle';
 
 /** 「自动加载更多结果」开关的类名 */
 export const AUTO_MORE_TOGGLE_CLASS = 'se-auto-more-toggle';
+
+/** 「快捷切换」开关的类名 */
+export const QUICK_SWITCH_TOGGLE_CLASS = 'se-quick-switch-toggle';
 
 /** 「进入」按钮的类名 */
 export const FILTER_GOTO_CLASS = 'se-settings-goto';
@@ -90,7 +98,13 @@ export function openSettingsPanel({ engine }: SettingsPanelOptions): void {
   const rows = document.createElement('div');
   rows.className = 'se-settings-rows';
 
-  rows.append(buildFilterRow(), buildAutoLoadRow(), buildPrivacyRow(engine));
+  /*
+   * 行的顺序：过滤入口 → 两个行为开关 → 「切换」入口开关。
+   *
+   * 「快捷切换」排在最后，因为它是唯一一个**只管界面显隐**的项
+   * （其余三项都改变实际行为），放末尾不与它们混为一类。
+   */
+  rows.append(buildFilterRow(), buildAutoLoadRow(), buildPrivacyRow(engine), buildQuickSwitchRow());
 
   // ---- 底部留白区：后续设置项追加在这里 ----
   const tail = document.createElement('div');
@@ -303,6 +317,76 @@ function buildPrivacyRow(engine: EngineAdapter): HTMLElement {
         log.info('净化链接：当前地址已无多余参数');
       }
     }
+  });
+
+  row.append(head, hint);
+  return row;
+}
+
+/**
+ * 「快捷切换」行：控制页头「切换」入口是否显示。
+ *
+ * ## 只影响入口显隐，不改任何行为
+ *
+ * 关闭后「切换」按钮从页头消失，这**一条**是全部效果：
+ * 产物联动的登记与检测照常进行（`core/presence.ts` 不受影响），
+ * 其余开关、结果重写、过滤、拼页全都不变。
+ * 因此这里只调 `syncQuickSwitchEntry()` 增删那个按钮，
+ * 不做任何附带动作 —— 这也是「无其他任何行为变更」的落实点。
+ *
+ * ## 为什么默认开启
+ *
+ * 见 `settings-store` 里 `quickSwitch` 的注释：这个入口在加开关之前
+ * 就一直显示着，默认关闭等于升级后把它拿走。
+ */
+function buildQuickSwitchRow(): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'se-settings-row se-settings-row-stacked';
+
+  const head = document.createElement('div');
+  head.className = 'se-settings-row-head';
+
+  const label = document.createElement('span');
+  label.className = 'se-settings-label';
+  label.textContent = '快捷切换';
+
+  const enabled = getSettings().quickSwitch;
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = `se-settings-switch ${QUICK_SWITCH_TOGGLE_CLASS}`;
+  toggle.setAttribute('role', 'switch');
+  toggle.setAttribute('aria-checked', String(enabled));
+  toggle.setAttribute('aria-label', '快捷切换');
+  toggle.classList.toggle('se-settings-switch-on', enabled);
+
+  const knob = document.createElement('span');
+  knob.className = 'se-settings-knob';
+  knob.setAttribute('aria-hidden', 'true');
+  toggle.appendChild(knob);
+
+  head.append(label, toggle);
+
+  /*
+   * 说明文字。
+   *
+   * 这一句是功能名本身的补充：光看「快捷切换」不知道它切换的是什么，
+   * 写明「要使用的搜索引擎」，用户才明白它管的是页头那个入口。
+   */
+  const hint = document.createElement('p');
+  hint.className = 'se-settings-hint';
+  hint.textContent = '快捷切换要使用的搜索引擎。';
+
+  toggle.addEventListener('click', () => {
+    const next = !(toggle.getAttribute('aria-checked') === 'true');
+    /*
+     * 立即生效：setQuickSwitchEnabled 会派发 QUICK_SWITCH_EVENT，
+     * 页头菜单收到后当场增删「切换」入口。
+     * 用户此刻就站在页头上，看不到按钮变化会以为没生效。
+     */
+    setQuickSwitchEnabled(next);
+    toggle.setAttribute('aria-checked', String(next));
+    toggle.classList.toggle('se-settings-switch-on', next);
   });
 
   row.append(head, hint);

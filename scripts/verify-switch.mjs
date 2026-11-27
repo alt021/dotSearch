@@ -94,17 +94,26 @@ const PRESENCE = {
 /**
  * 载入样例页、写入登记表、注入产物，返回页头状态。
  * 每次都重新 goto：我们要的是「新文档 + 不同的同伴组合」。
+ *
+ * @param presence 预先写入的联动登记表（模拟同伴已装）
+ * @param settings 预先写入的附加设置（模拟用户改过的开关），
+ *                 形如 { quickSwitch: false }
  */
-async function mount(presence) {
+async function mount(presence, settings = null) {
   await page.goto(pageUrl, { waitUntil: 'domcontentloaded' });
   await page.evaluate(
-    ({ src, store }) => {
+    ({ src, store, settings: settingsData }) => {
       globalThis.__SE_FORCE_ENGINE__ = 'bing';
       if (store) globalThis.__dotSearchPresence__ = store;
+      if (settingsData) {
+        localStorage.setItem('search-enhance:settings', JSON.stringify(settingsData));
+      } else {
+        localStorage.removeItem('search-enhance:settings');
+      }
       // eslint-disable-next-line no-new-func
       new Function(src)();
     },
-    { src: code, store: presence },
+    { src: code, store: presence, settings },
   );
   await page.waitForTimeout(1500);
 
@@ -204,6 +213,86 @@ const forged = await mount({
   google: { ...PRESENCE.google, origin: 'https://evil.example' },
 });
 check('伪造项被忽略', !forged.switchExists);
+
+/*
+ * 「快捷切换」开关：关闭后「切换」入口必须消失，
+ * 而**其余一切不变** —— 菜单还在、同伴登记仍在、页面照常重写。
+ * 这正是需求里「只隐藏入口，无其他任何行为变更」的断言。
+ */
+console.log('\n=== 快捷切换关闭：只隐藏入口 ===');
+const quickOff = await mount(PRESENCE, { quickSwitch: false });
+check('不出现「切换」', !quickOff.switchExists);
+check('菜单照常存在', quickOff.menuExists);
+const quickOffState = await page.evaluate(() => ({
+  // 联动登记本身不受影响（关的只是界面入口）
+  registered: Object.keys(globalThis.__dotSearchPresence__ ?? {}).length,
+  // 页面照常重写
+  rewritten: Boolean(document.getElementById('se-root')),
+  // 切换面板不应残留
+  popupGone: !document.getElementById('se-switch-popup'),
+}));
+check('联动登记不受影响', quickOffState.registered > 0, `登记 ${quickOffState.registered} 项`);
+check('页面照常重写', quickOffState.rewritten);
+check('切换面板未残留', quickOffState.popupGone);
+
+console.log('\n=== 快捷切换开启：入口照常出现 ===');
+const quickOn = await mount(PRESENCE, { quickSwitch: true });
+check('出现「切换」', quickOn.switchExists);
+check('条目仍为 Google 与百度', quickOn.items.map((i) => i.label).join('|') === 'Google|百度');
+
+console.log('\n=== 未设置过该项时默认为开启 ===');
+/*
+ * 升级上来的老用户设置里没有 quickSwitch 字段；
+ * 入口必须照常显示，不能被"未知字段当 false"误关掉。
+ */
+const legacy = await mount(PRESENCE, { privacy: true });
+check('老设置（无 quickSwitch）仍显示「切换」', legacy.switchExists);
+
+/*
+ * 会话中途开关：关闭后立即移除，重新打开立即补回。
+ * 面板就是在同一页上操作的，用户不会去刷新。
+ */
+console.log('\n=== 会话中途切换：即时生效 ===');
+await mount(PRESENCE, { quickSwitch: true });
+const toggleMidSession = await page.evaluate(async () => {
+  const before = Boolean(document.querySelector('.se-switch-btn'));
+
+  // 直接驱动真实入口：菜单 → 附加设置 → 快捷切换开关
+  document.querySelector('.se-menu-btn')?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  document.querySelector('#se-menu-popup .se-menu-settings')?.click();
+  const toggle = document.querySelector('.se-quick-switch-toggle');
+  const label = toggle
+    ?.closest('.se-settings-row')
+    ?.querySelector('.se-settings-label')?.textContent?.trim();
+  const hint = toggle
+    ?.closest('.se-settings-row')
+    ?.querySelector('.se-settings-hint')?.textContent?.trim();
+  const checkedBefore = toggle?.getAttribute('aria-checked');
+
+  toggle?.click();
+  await new Promise((r) => setTimeout(r, 150));
+  const afterOff = Boolean(document.querySelector('.se-switch-btn'));
+  const storedOff = JSON.parse(localStorage.getItem('search-enhance:settings') ?? '{}')
+    .quickSwitch;
+
+  // 再点一次打开
+  toggle?.click();
+  await new Promise((r) => setTimeout(r, 150));
+  const afterOn = Boolean(document.querySelector('.se-switch-btn'));
+
+  return { before, label, hint, checkedBefore, afterOff, storedOff, afterOn };
+});
+
+check('开关标签为「快捷切换」', toggleMidSession.label === '快捷切换', toggleMidSession.label ?? '-');
+check(
+  '说明为「快捷切换要使用的搜索引擎。」',
+  toggleMidSession.hint === '快捷切换要使用的搜索引擎。',
+  toggleMidSession.hint ?? '-',
+);
+check('默认已开启', toggleMidSession.checkedBefore === 'true', toggleMidSession.checkedBefore ?? '-');
+check('会话中途关闭后入口立即消失', toggleMidSession.before && !toggleMidSession.afterOff);
+check('关闭状态已持久化', toggleMidSession.storedOff === false, String(toggleMidSession.storedOff));
+check('重新开启后入口立即恢复', toggleMidSession.afterOn);
 
 /*
  * 同伴页面上的行为：本产物被「别人的搜索页」匹配到，

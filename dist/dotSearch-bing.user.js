@@ -426,9 +426,10 @@
   }
 
   // src/features/settings-store.ts
-  var STORAGE_KEY2 = "search-enhance:settings", REVISION_KEY2 = "search-enhance:settings-rev", DEFAULTS = {
+  var STORAGE_KEY2 = "search-enhance:settings", REVISION_KEY2 = "search-enhance:settings-rev", QUICK_SWITCH_EVENT = "dotsearch:quickswitch", DEFAULTS = {
     privacy: !1,
-    autoLoadMore: !1
+    autoLoadMore: !1,
+    quickSwitch: !0
   };
   function hasSharedStore2() {
     return typeof GM_getValue == "function" && typeof GM_setValue == "function";
@@ -474,7 +475,8 @@
   function normalize(raw) {
     return {
       privacy: typeof raw.privacy == "boolean" ? raw.privacy : DEFAULTS.privacy,
-      autoLoadMore: typeof raw.autoLoadMore == "boolean" ? raw.autoLoadMore : DEFAULTS.autoLoadMore
+      autoLoadMore: typeof raw.autoLoadMore == "boolean" ? raw.autoLoadMore : DEFAULTS.autoLoadMore,
+      quickSwitch: typeof raw.quickSwitch == "boolean" ? raw.quickSwitch : DEFAULTS.quickSwitch
     };
   }
   function getSettings() {
@@ -498,6 +500,16 @@
   }
   function setAutoLoadMoreEnabled(enabled) {
     setSetting("autoLoadMore", enabled);
+  }
+  function isQuickSwitchEnabled() {
+    return getSettings().quickSwitch;
+  }
+  function setQuickSwitchEnabled(enabled) {
+    setSetting("quickSwitch", enabled);
+    try {
+      document.dispatchEvent(new CustomEvent(QUICK_SWITCH_EVENT, { detail: enabled }));
+    } catch {
+    }
   }
   function readRevision2() {
     let read = (value) => {
@@ -1198,7 +1210,7 @@
   }
 
   // src/features/settings-panel.ts
-  var SETTINGS_PANEL_CLASS = "se-settings-panel", OVERLAY_CLASS = "se-settings-overlay", PRIVACY_TOGGLE_CLASS = "se-privacy-toggle", AUTO_MORE_TOGGLE_CLASS = "se-auto-more-toggle", FILTER_GOTO_CLASS = "se-settings-goto";
+  var SETTINGS_PANEL_CLASS = "se-settings-panel", OVERLAY_CLASS = "se-settings-overlay", PRIVACY_TOGGLE_CLASS = "se-privacy-toggle", AUTO_MORE_TOGGLE_CLASS = "se-auto-more-toggle", QUICK_SWITCH_TOGGLE_CLASS = "se-quick-switch-toggle", FILTER_GOTO_CLASS = "se-settings-goto";
   function openSettingsPanel({ engine: engine3 }) {
     if (document.querySelector(`.${SETTINGS_PANEL_CLASS}`)) return;
     let overlay = document.createElement("div");
@@ -1214,7 +1226,7 @@
     let glyph = document.createElement("span");
     glyph.setAttribute("aria-hidden", "true"), glyph.textContent = "×", close.appendChild(glyph), head.append(title, close);
     let rows = document.createElement("div");
-    rows.className = "se-settings-rows", rows.append(buildFilterRow(), buildAutoLoadRow(), buildPrivacyRow(engine3));
+    rows.className = "se-settings-rows", rows.append(buildFilterRow(), buildAutoLoadRow(), buildPrivacyRow(engine3), buildQuickSwitchRow());
     let tail = document.createElement("div");
     tail.className = "se-settings-tail", panel.append(head, rows, tail), overlay.appendChild(panel), (document.getElementById(ROOT_ID) ?? document.body).appendChild(overlay);
     let onClose = () => {
@@ -1277,6 +1289,23 @@
       setPrivacyEnabled(next), toggle.setAttribute("aria-checked", String(next)), toggle.classList.toggle("se-settings-switch-on", next), next && (cleanAddressBar(engine3.searchForm.param) ? log.info("净化链接：已去掉地址栏中的追踪参数") : log.info("净化链接：当前地址已无多余参数"));
     }), row.append(head, hint), row;
   }
+  function buildQuickSwitchRow() {
+    let row = document.createElement("div");
+    row.className = "se-settings-row se-settings-row-stacked";
+    let head = document.createElement("div");
+    head.className = "se-settings-row-head";
+    let label = document.createElement("span");
+    label.className = "se-settings-label", label.textContent = "快捷切换";
+    let enabled = getSettings().quickSwitch, toggle = document.createElement("button");
+    toggle.type = "button", toggle.className = `se-settings-switch ${QUICK_SWITCH_TOGGLE_CLASS}`, toggle.setAttribute("role", "switch"), toggle.setAttribute("aria-checked", String(enabled)), toggle.setAttribute("aria-label", "快捷切换"), toggle.classList.toggle("se-settings-switch-on", enabled);
+    let knob = document.createElement("span");
+    knob.className = "se-settings-knob", knob.setAttribute("aria-hidden", "true"), toggle.appendChild(knob), head.append(label, toggle);
+    let hint = document.createElement("p");
+    return hint.className = "se-settings-hint", hint.textContent = "快捷切换要使用的搜索引擎。", toggle.addEventListener("click", () => {
+      let next = toggle.getAttribute("aria-checked") !== "true";
+      setQuickSwitchEnabled(next), toggle.setAttribute("aria-checked", String(next)), toggle.classList.toggle("se-settings-switch-on", next);
+    }), row.append(head, hint), row;
+  }
 
   // src/features/tool-menu.ts
   var MENU_BUTTON_CLASS = "se-menu-btn", SWITCH_BUTTON_CLASS = "se-switch-btn", SETTINGS_ENTRY_CLASS = "se-menu-settings", POPUP_ID = "se-menu-popup", SWITCH_POPUP_ID = "se-switch-popup", MENU_ITEM_CLASS = "se-menu-item";
@@ -1284,7 +1313,20 @@
     let entries = [], account = engine3.getAccountEntry?.();
     return account && entries.push(account), entries.push(...engine3.getExtraEntries?.() ?? []), entries;
   }
-  var cleanups = [], toolMenu = {
+  var cleanups = [], mountedSlot = null, switchItemEl = null, switchCleanups = [], lastEngine = null, lastQuery = "";
+  function syncQuickSwitchEntry() {
+    let slot = mountedSlot;
+    if (!slot || !lastEngine) return;
+    if (!isQuickSwitchEnabled()) {
+      for (let off2 of switchCleanups) off2();
+      switchCleanups = [], switchItemEl?.remove(), switchItemEl = null;
+      return;
+    }
+    if (switchItemEl?.isConnected) return;
+    let off = [], item = buildSwitchItem(lastEngine, lastQuery, off);
+    item && (switchItemEl = item, switchCleanups = off, slot.prepend(item));
+  }
+  var toolMenu = {
     id: "tool-menu",
     name: "页头菜单",
     description: "在页头小标题行末提供切换引擎、账户与站内功能入口。",
@@ -1299,8 +1341,10 @@
         return;
       }
       if (slot.querySelector(`.${MENU_BUTTON_CLASS}`)) return;
-      let off = [], switchItem = buildSwitchItem(engine3, query, off);
-      switchItem && slot.append(switchItem);
+      let off = [];
+      mountedSlot = slot, lastEngine = engine3, lastQuery = query;
+      let switchOff = [], switchItem = isQuickSwitchEnabled() ? buildSwitchItem(engine3, query, switchOff) : null;
+      switchItem && (switchItemEl = switchItem, switchCleanups = switchOff, slot.append(switchItem));
       let menuItem = document.createElement("div");
       if (menuItem.className = MENU_ITEM_CLASS, engine3.directSettingsMenu)
         menuItem.append(buildDirectSettingsButton(engine3)), log.info("页头设置按钮已挂载");
@@ -1310,15 +1354,19 @@
       }
       slot.append(menuItem), off.push(
         onPresenceChange(() => {
-          if (slot.querySelector(`.${SWITCH_BUTTON_CLASS}`)) return;
-          let late = buildSwitchItem(engine3, query, off);
-          late && slot.prepend(late);
+          if (!isQuickSwitchEnabled() || slot.querySelector(`.${SWITCH_BUTTON_CLASS}`)) return;
+          let lateOff = [], late = buildSwitchItem(engine3, query, lateOff);
+          late && (switchItemEl = late, switchCleanups = lateOff, slot.prepend(late));
         })
-      ), cleanups = off;
+      );
+      let onQuickSwitchChange = () => syncQuickSwitchEntry();
+      document.addEventListener(QUICK_SWITCH_EVENT, onQuickSwitchChange), off.push(() => document.removeEventListener(QUICK_SWITCH_EVENT, onQuickSwitchChange)), cleanups = off;
     },
     dispose() {
       for (let off of cleanups) off();
-      cleanups = [], document.querySelectorAll(`.${MENU_ITEM_CLASS}`).forEach((node) => node.remove()), document.querySelector(`.${MENU_BUTTON_CLASS}`)?.remove(), document.getElementById(POPUP_ID)?.remove(), document.getElementById(SWITCH_POPUP_ID)?.remove();
+      cleanups = [];
+      for (let off of switchCleanups) off();
+      switchCleanups = [], switchItemEl = null, mountedSlot = null, lastEngine = null, lastQuery = "", document.querySelectorAll(`.${MENU_ITEM_CLASS}`).forEach((node) => node.remove()), document.querySelector(`.${MENU_BUTTON_CLASS}`)?.remove(), document.getElementById(POPUP_ID)?.remove(), document.getElementById(SWITCH_POPUP_ID)?.remove();
     }
   };
   function buildDirectSettingsButton(engine3) {
@@ -1572,7 +1620,7 @@
   var settingsCustomized = (raw) => {
     try {
       let value = JSON.parse(raw);
-      return value.privacy === !0 || value.autoLoadMore === !0;
+      return value.privacy === !0 || value.autoLoadMore === !0 || value.quickSwitch === !1;
     } catch {
       return !1;
     }
